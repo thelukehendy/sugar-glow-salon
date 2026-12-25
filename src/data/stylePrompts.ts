@@ -47,7 +47,7 @@ export const STYLE_PROMPTS: StylePrompt[] = [
     suggestedColors: ['#38bdf8', '#e879f9', '#ffe066'],
     suggestedAccessory: 'earrings',
     suggestedStamps: ['starGem', 'moon'],
-    tip: 'Spin the 3D face to see the glitter twinkle!',
+    tip: 'Use the Strength slider to dial in the starlight glow!',
   },
   {
     id: 'butterfly',

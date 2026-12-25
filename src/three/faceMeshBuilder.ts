@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import { AccessoryId, FaceLandmarks } from '../types';
-import { FaceAnchors } from '../data/facePolygons';
+import { CharacterFacePolygons, FaceAnchors, PolyPoint } from '../data/facePolygons';
 
-function gauss(x: number, y: number, cx: number, cy: number, rx: number, ry: number): number {
-  const dx = (x - cx) / rx;
-  const dy = (y - cy) / ry;
-  return Math.exp(-(dx * dx + dy * dy));
+function avgPoint(pts: PolyPoint[]): PolyPoint {
+  let x = 0;
+  let y = 0;
+  for (const [px, py] of pts) {
+    x += px;
+    y += py;
+  }
+  return [x / Math.max(1, pts.length), y / Math.max(1, pts.length)];
 }
 
 function uvToWorld(u: number, vTop: number, planeSize = 2.4): [number, number] {
@@ -13,83 +17,14 @@ function uvToWorld(u: number, vTop: number, planeSize = 2.4): [number, number] {
 }
 
 /**
- * Builds a high-resolution contoured 3D face relief geometry mapped cleanly 1:1
- * with the portrait UVs (0..1), sculpted around each character's exact MediaPipe
- * anchors so spinning left/right reveals real 3D nose, cheeks, brow, lips, and chin!
+ * Builds a razor-sharp flat HD Studio Vanity Mirror portrait plane mapped 1:1
+ * with the portrait UVs (0..1) so faces keep 100% Pixar fidelity with zero distortion.
  */
 export function buildContouredFaceGeometry(
-  landmarks: FaceLandmarks,
-  anchors?: FaceAnchors
+  _landmarks: FaceLandmarks,
+  _anchors?: FaceAnchors
 ): THREE.BufferGeometry {
-  const size = 2.4;
-  const segs = 88;
-  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const uv = geo.attributes.uv as THREE.BufferAttribute;
-
-  const eyeY = anchors ? anchors.eyeCenterY : landmarks.eyesY;
-  const noseY = anchors ? anchors.noseTip[1] : landmarks.noseY;
-  const mouthY = anchors ? anchors.mouthCenter[1] : landmarks.mouthY;
-  const faceCenterY = anchors
-    ? (anchors.foreheadTopY + anchors.chinY) * 0.5
-    : landmarks.faceCenterY;
-  const faceRx = anchors
-    ? (anchors.faceRightX - anchors.faceLeftX) * 0.55
-    : landmarks.faceRx;
-  const faceRy = anchors
-    ? (anchors.chinY - anchors.foreheadTopY) * 0.56
-    : landmarks.faceRy;
-  const eyeX = landmarks.eyeSpreadX;
-  const cheekY = (eyeY + mouthY) * 0.52;
-  const cheekX = faceRx * 0.56;
-
-  for (let i = 0; i < pos.count; i++) {
-    const u = uv.getX(i);       // 0..1 left to right
-    const vTop = 1 - uv.getY(i); // 0..1 top to bottom
-
-    const headDome = gauss(u, vTop, 0.5, faceCenterY - 0.01, faceRx * 1.15, faceRy * 1.16);
-    const neckSlope = gauss(u, vTop, 0.5, 0.9, 0.34, 0.16) * 0.16;
-    const forehead = gauss(u, vTop, 0.5, faceCenterY - faceRy * 0.62, faceRx * 0.85, faceRy * 0.44) * 0.1;
-    const brow =
-      (gauss(u, vTop, 0.5 - eyeX, eyeY - 0.045, 0.07, 0.032) +
-        gauss(u, vTop, 0.5 + eyeX, eyeY - 0.045, 0.07, 0.032)) *
-      0.045;
-    const eyeSockets =
-      (gauss(u, vTop, 0.5 - eyeX, eyeY, 0.058, 0.04) +
-        gauss(u, vTop, 0.5 + eyeX, eyeY, 0.058, 0.04)) *
-      -0.06;
-    const noseBridge = gauss(u, vTop, 0.5, (eyeY + noseY) * 0.52, 0.032, 0.075) * 0.115;
-    const noseTip = gauss(u, vTop, 0.5, noseY + 0.008, 0.036, 0.03) * 0.14;
-    const cheeks =
-      (gauss(u, vTop, 0.5 - cheekX, cheekY, 0.09, 0.07) +
-        gauss(u, vTop, 0.5 + cheekX, cheekY, 0.09, 0.07)) *
-      0.095;
-    const upperLip = gauss(u, vTop, 0.5, mouthY - 0.012, 0.072, 0.018) * 0.065;
-    const lowerLip = gauss(u, vTop, 0.5, mouthY + 0.016, 0.068, 0.022) * 0.072;
-    const chin = gauss(u, vTop, 0.5, mouthY + 0.095, 0.1, 0.055) * 0.07;
-
-    const z =
-      headDome * 0.42 +
-      neckSlope +
-      forehead +
-      brow +
-      eyeSockets +
-      noseBridge +
-      noseTip +
-      cheeks +
-      upperLip +
-      lowerLip +
-      chin -
-      0.08;
-
-    const edgeDist = Math.hypot((u - 0.5) * 1.9, (vTop - 0.5) * 1.9);
-    const wrapBack = Math.max(0, edgeDist - 0.72) ** 2 * -0.22;
-
-    pos.setZ(i, z + wrapBack);
-  }
-
-  geo.computeVertexNormals();
-  return geo;
+  return new THREE.PlaneGeometry(2.4, 2.4, 1, 1);
 }
 
 /**
@@ -148,7 +83,7 @@ export function buildMirrorFrameGroup(): THREE.Group {
   });
   rimGeo.center();
   const rimMesh = new THREE.Mesh(rimGeo, goldMat);
-  rimMesh.position.z = -0.14;
+  rimMesh.position.z = -0.04;
   group.add(rimMesh);
 
   const gemGeo = new THREE.SphereGeometry(0.055, 16, 16);
@@ -168,25 +103,30 @@ export function buildMirrorFrameGroup(): THREE.Group {
         metalness: 0.25,
       })
     );
-    gem.position.set(x, y, -0.02);
+    gem.position.set(x, y, 0.085);
     group.add(gem);
   });
 
   const backGeo = new THREE.BoxGeometry(2.38, 2.38, 0.06);
   const backMesh = new THREE.Mesh(backGeo, pinkCandyMat);
-  backMesh.position.z = -0.25;
+  backMesh.position.z = -0.14;
   group.add(backMesh);
 
   return group;
 }
 
 /**
- * Builds toggleable 3D wearable accessories placed directly using each character's
- * MediaPipe anchors so tiaras, crowns, bows, and earrings fit every age accurately!
+ * Builds toggleable wearable accessories placed directly onto the flat HD mirror
+ * using each character's exact MediaPipe anchors & eye polygons so tiaras, crowns,
+ * bows, earrings, and glasses fit every age accurately!
  */
-export function buildAccessoryGroups(anchors?: FaceAnchors): Record<AccessoryId, THREE.Group> {
+export function buildAccessoryGroups(
+  anchors?: FaceAnchors,
+  landmarks?: FaceLandmarks,
+  facePoly?: CharacterFacePolygons
+): Record<AccessoryId, THREE.Group> {
   const [, crownWorldY] = anchors ? uvToWorld(0.5, anchors.crownY) : [0, 0.56];
-  const tiaraBaseY = crownWorldY + 0.025;
+  const tiaraBaseY = crownWorldY - 0.01;
   const [earLX, earLY] = anchors ? uvToWorld(anchors.earLeft[0], anchors.earLeft[1]) : [-0.58, -0.08];
   const [earRX, earRY] = anchors ? uvToWorld(anchors.earRight[0], anchors.earRight[1]) : [0.58, -0.08];
 
@@ -214,52 +154,78 @@ export function buildAccessoryGroups(anchors?: FaceAnchors): Record<AccessoryId,
     roughness: 0.08,
   });
 
-  // 1. GOLDEN PRINCESS TIARA
+  // 1. GOLDEN PRINCESS TIARA (parametric curve so every spire welds flush into the band!)
   const tiara = new THREE.Group();
-  tiara.scale.set(0.92, 0.96, 0.94);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.026, 12, 36, Math.PI * 0.9), goldMat);
-  band.rotation.z = Math.PI * 0.05;
-  band.rotation.x = Math.PI * 0.30;
-  band.position.set(0, tiaraBaseY, 0.06);
+  const bandHalfW = 0.39;
+  const bandPoint = (t: number) =>
+    new THREE.Vector3(
+      t * bandHalfW,
+      tiaraBaseY + 0.055 * (1 - t * t),
+      0.085 + 0.04 * (1 - t * t)
+    );
+  const bandCurve = new THREE.CatmullRomCurve3(
+    [-1, -0.7, -0.35, 0, 0.35, 0.7, 1].map((t) => bandPoint(t))
+  );
+  const band = new THREE.Mesh(new THREE.TubeGeometry(bandCurve, 32, 0.026, 12, false), goldMat);
   tiara.add(band);
 
-  const spires: Array<{ x: number; h: number; dy: number; z: number; pink?: boolean }> = [
-    { x: 0, h: 0.26, dy: 0.22, z: 0.23, pink: true },
-    { x: -0.17, h: 0.19, dy: 0.17, z: 0.20 },
-    { x: 0.17, h: 0.19, dy: 0.17, z: 0.20 },
-    { x: -0.32, h: 0.12, dy: 0.11, z: 0.12 },
-    { x: 0.32, h: 0.12, dy: 0.11, z: 0.12 },
+  const spireSpecs: Array<{ t: number; h: number; r: number; pink?: boolean }> = [
+    { t: 0, h: 0.24, r: 0.052, pink: true },
+    { t: -0.44, h: 0.17, r: 0.044 },
+    { t: 0.44, h: 0.17, r: 0.044 },
+    { t: -0.82, h: 0.11, r: 0.036 },
+    { t: 0.82, h: 0.11, r: 0.036 },
   ];
-  spires.forEach((sp) => {
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.052, sp.h, 8), goldMat);
-    cone.position.set(sp.x, tiaraBaseY + sp.dy, sp.z);
-    cone.rotation.z = -sp.x * 0.55;
-    tiara.add(cone);
+  spireSpecs.forEach((sp) => {
+    const base = bandPoint(sp.t);
+    const tiltZ = -sp.t * 0.24;
+    const holder = new THREE.Group();
+    holder.position.copy(base);
+    holder.rotation.z = tiltZ;
+
+    // Sink cone base slightly inside the band tube so there is zero floating gap!
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(sp.r, sp.h, 12), goldMat);
+    cone.position.set(0, sp.h * 0.40, 0);
+    holder.add(cone);
 
     const gem = new THREE.Mesh(
-      new THREE.OctahedronGeometry(sp.pink ? 0.045 : 0.034, 0),
+      new THREE.OctahedronGeometry(sp.pink ? 0.042 : 0.03, 0),
       sp.pink ? pinkGemMat : diamondMat
     );
-    gem.position.set(sp.x, tiaraBaseY + sp.dy + sp.h * 0.36, sp.z + 0.03);
-    tiara.add(gem);
+    gem.position.set(0, sp.h * 0.86, 0.018);
+    holder.add(gem);
+
+    // Base jewel bead on center band
+    if (sp.pink) {
+      const centerBead = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 12), pinkGemMat);
+      centerBead.position.set(0, 0.004, 0.028);
+      holder.add(centerBead);
+    }
+
+    tiara.add(holder);
   });
   tiara.visible = false;
 
   // 2. CRYSTAL FAIRY FLOWER CROWN
   const flowerCrown = new THREE.Group();
   const stemMat = new THREE.MeshStandardMaterial({ color: 0x6ee7b7, roughness: 0.45 });
-  const vine = new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.023, 10, 32, Math.PI * 0.95), stemMat);
-  vine.rotation.z = Math.PI * 0.025;
-  vine.rotation.x = Math.PI * 0.36;
-  vine.position.set(0, tiaraBaseY, 0.15);
+  const vineCurve = new THREE.CatmullRomCurve3(
+    [-1, -0.65, -0.32, 0, 0.32, 0.65, 1].map(
+      (t) =>
+        new THREE.Vector3(
+          t * 0.41,
+          tiaraBaseY + 0.07 * (1 - t * t),
+          0.08 + 0.035 * (1 - t * t)
+        )
+    )
+  );
+  const vine = new THREE.Mesh(new THREE.TubeGeometry(vineCurve, 32, 0.022, 10, false), stemMat);
   flowerCrown.add(vine);
 
   const blossomPalette = [0xff8ed4, 0xfef08a, 0xc4b5fd, 0x7dd3fc, 0xffb3c6];
   for (let i = 0; i < 7; i++) {
-    const t = -0.82 + (i / 6) * 1.64;
-    const x = Math.sin(t) * 0.45;
-    const z = Math.cos(t) * 0.18 + 0.18;
-    const y = tiaraBaseY + 0.06 + (1 - Math.abs(t)) * 0.14;
+    const t = -0.9 + (i / 6) * 1.8;
+    const p = vineCurve.getPoint((t + 1) * 0.5);
     const flower = new THREE.Group();
     const pMat = new THREE.MeshStandardMaterial({
       color: blossomPalette[i % blossomPalette.length],
@@ -267,52 +233,62 @@ export function buildAccessoryGroups(anchors?: FaceAnchors): Record<AccessoryId,
       emissive: blossomPalette[i % blossomPalette.length],
       emissiveIntensity: 0.12,
     });
-    for (let p = 0; p < 5; p++) {
-      const a = (p / 5) * Math.PI * 2;
-      const petal = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 10), pMat);
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2;
+      const petal = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 10), pMat);
       petal.scale.set(1, 0.65, 1);
-      petal.position.set(Math.cos(a) * 0.052, Math.sin(a) * 0.052, 0);
+      petal.position.set(Math.cos(a) * 0.048, Math.sin(a) * 0.048, 0);
       flower.add(petal);
     }
     const center = new THREE.Mesh(
-      new THREE.SphereGeometry(0.03, 10, 10),
+      new THREE.SphereGeometry(0.028, 10, 10),
       i % 2 === 0 ? goldMat : diamondMat
     );
-    center.position.z = 0.024;
+    center.position.z = 0.022;
     flower.add(center);
-    flower.position.set(x, y, z);
-    flower.lookAt(0, tiaraBaseY - 0.25, 2.2);
+    flower.position.set(p.x, p.y + 0.015, p.z + 0.02);
     flowerCrown.add(flower);
   }
   flowerCrown.visible = false;
 
-  // 3. PINK CANDY BOW
+  // 3. PINK CANDY BOW (plump satin ribbon loops with center knot & gem)
   const bow = new THREE.Group();
   const bowMat = new THREE.MeshStandardMaterial({
     color: 0xff69b4,
-    roughness: 0.18,
-    metalness: 0.12,
-    emissive: 0x450a28,
-    emissiveIntensity: 0.15,
+    roughness: 0.24,
+    metalness: 0.08,
+    emissive: 0x5c0f38,
+    emissiveIntensity: 0.16,
   });
-  const leftLoop = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.048, 12, 24), bowMat);
-  leftLoop.scale.set(1.25, 0.85, 0.7);
-  leftLoop.position.set(-0.12, 0.02, 0);
-  leftLoop.rotation.z = 0.22;
-  const rightLoop = leftLoop.clone();
-  rightLoop.position.x = 0.12;
-  rightLoop.rotation.z = -0.22;
-  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 14, 14), bowMat);
-  knot.position.set(0, 0.01, 0.02);
-  const knotGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), diamondMat);
-  knotGem.position.set(0, 0.01, 0.08);
-  bow.add(leftLoop, rightLoop, knot, knotGem);
-  bow.position.set(0.36, tiaraBaseY + 0.14, 0.24);
-  bow.rotation.z = -0.32;
-  bow.rotation.y = 0.28;
+  const bowInnerMat = new THREE.MeshStandardMaterial({
+    color: 0xe64998,
+    roughness: 0.3,
+    metalness: 0.08,
+  });
+  const makeRibbonLoop = (sign: number) => {
+    const g = new THREE.Group();
+    const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 16), bowMat);
+    lobe.scale.set(1.38, 0.78, 0.42);
+    lobe.position.set(sign * 0.125, 0.015, 0);
+    lobe.rotation.z = sign * -0.18;
+    const pleat = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 12), bowInnerMat);
+    pleat.scale.set(1.15, 0.32, 0.35);
+    pleat.position.set(sign * 0.095, 0.015, 0.036);
+    pleat.rotation.z = sign * -0.18;
+    g.add(lobe, pleat);
+    return g;
+  };
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.058, 16, 14), bowMat);
+  knot.scale.set(0.95, 1.08, 0.65);
+  knot.position.set(0, 0.01, 0.025);
+  const knotGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.028, 0), diamondMat);
+  knotGem.position.set(0, 0.01, 0.068);
+  bow.add(makeRibbonLoop(-1), makeRibbonLoop(1), knot, knotGem);
+  bow.position.set(0.32, tiaraBaseY + 0.09, 0.11);
+  bow.rotation.z = -0.28;
   bow.visible = false;
 
-  // 4. PEARL & HEART EARRINGS (anchored to exact earlobes!)
+  // 4. PEARL & HEART EARRINGS (anchored flush to exact earlobes!)
   const earrings = new THREE.Group();
   const pearlMat = new THREE.MeshStandardMaterial({
     color: 0xfff8f5,
@@ -323,48 +299,89 @@ export function buildAccessoryGroups(anchors?: FaceAnchors): Record<AccessoryId,
   });
   [[earLX, earLY], [earRX, earRY]].forEach(([x, y]) => {
     const drop = new THREE.Group();
-    const stud = new THREE.Mesh(new THREE.SphereGeometry(0.04, 14, 14), pearlMat);
-    const link = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.1, 8), goldMat);
-    link.position.y = -0.07;
-    const charm = new THREE.Mesh(new THREE.OctahedronGeometry(0.056, 0), pinkGemMat);
-    charm.position.y = -0.145;
-    charm.scale.set(0.95, 1.15, 0.55);
+    const stud = new THREE.Mesh(new THREE.SphereGeometry(0.038, 14, 14), pearlMat);
+    const link = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.095, 8), goldMat);
+    link.position.y = -0.068;
+    const charm = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), pinkGemMat);
+    charm.position.y = -0.14;
+    charm.scale.set(0.95, 1.15, 0.52);
     drop.add(stud, link, charm);
-    drop.position.set(x, y, 0.16);
+    drop.position.set(x, y, 0.09);
     earrings.add(drop);
   });
   earrings.visible = false;
 
-  // 5. CLEAR PINK CRYSTAL GLASSES (for Eleanor & everyone!)
+  // 5. CLEAR PINK CRYSTAL GLASSES (dynamically centered over each character's actual eyes!)
   const glasses = new THREE.Group();
-  const eyeCenterWorldY = anchors ? uvToWorld(0.5, anchors.eyeCenterY)[1] : 0.16;
+  const fallbackY = anchors ? anchors.eyeCenterY : (landmarks?.eyesY ?? 0.44);
+  const fallbackSpread = landmarks?.eyeSpreadX ?? 0.1;
+  const eyeLUV: PolyPoint = facePoly?.leftEye?.length
+    ? avgPoint(facePoly.leftEye)
+    : [0.5 - fallbackSpread, fallbackY];
+  const eyeRUV: PolyPoint = facePoly?.rightEye?.length
+    ? avgPoint(facePoly.rightEye)
+    : [0.5 + fallbackSpread, fallbackY];
+
+  const [rawLX, rawLY] = uvToWorld(eyeLUV[0], eyeLUV[1]);
+  const [rawRX, rawRY] = uvToWorld(eyeRUV[0], eyeRUV[1]);
+  // Ensure L is negative X and R is positive X
+  const [eyeLX, eyeLY, eyeRX, eyeRY] =
+    rawLX <= rawRX ? [rawLX, rawLY, rawRX, rawRY] : [rawRX, rawRY, rawLX, rawLY];
+  const eyeDist = Math.max(0.32, Math.hypot(eyeRX - eyeLX, eyeRY - eyeLY));
+  const rimRadius = Math.max(0.115, Math.min(0.165, eyeDist * 0.34));
+  const midX = (eyeLX + eyeRX) * 0.5;
+  const midY = (eyeLY + eyeRY) * 0.5;
+  const eyeAngle = Math.atan2(eyeRY - eyeLY, eyeRX - eyeLX);
+
   const frameMat = new THREE.MeshStandardMaterial({
-    color: 0xffcce6,
+    color: 0xffb8de,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.82,
     roughness: 0.14,
-    metalness: 0.12,
-    emissive: 0xffb3d9,
-    emissiveIntensity: 0.18,
+    metalness: 0.15,
+    emissive: 0xff80c8,
+    emissiveIntensity: 0.16,
   });
   const lensMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     transparent: true,
-    opacity: 0.16,
+    opacity: 0.11,
     roughness: 0.05,
-    metalness: 0.25,
+    metalness: 0.2,
   });
-  [-0.24, 0.24].forEach((x) => {
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.018, 12, 32), frameMat);
-    rim.position.set(x, eyeCenterWorldY, 0.42);
-    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.155, 28), lensMat);
-    lens.position.set(x, eyeCenterWorldY, 0.418);
+
+  const glassZ = 0.095;
+  [[eyeLX, eyeLY], [eyeRX, eyeRY]].forEach(([x, y]) => {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(rimRadius, 0.015, 12, 36), frameMat);
+    rim.position.set(x, y, glassZ);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(rimRadius - 0.008, 32), lensMat);
+    lens.position.set(x, y, glassZ - 0.004);
     glasses.add(rim, lens);
   });
-  const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.15, 10), frameMat);
-  bridge.rotation.z = Math.PI / 2;
-  bridge.position.set(0, eyeCenterWorldY + 0.02, 0.435);
+
+  // Curved bridge connecting inner rims seamlessly
+  const bridgeLen = Math.max(0.04, eyeDist - rimRadius * 1.92);
+  const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, bridgeLen, 10), frameMat);
+  bridge.rotation.z = Math.PI / 2 + eyeAngle;
+  bridge.position.set(midX, midY + rimRadius * 0.18, glassZ + 0.006);
   glasses.add(bridge);
+
+  // Subtle translucent pink temple arms receding toward the ears
+  const faceEdgeHalfW = anchors
+    ? (anchors.faceRightX - anchors.faceLeftX) * 1.2
+    : Math.max(eyeDist * 0.9, 0.42);
+  const armLenL = Math.max(0.06, Math.abs(-faceEdgeHalfW - (eyeLX - rimRadius)));
+  const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.008, armLenL, 8), frameMat);
+  armL.rotation.z = Math.PI / 2;
+  armL.position.set(eyeLX - rimRadius - armLenL * 0.45, eyeLY + rimRadius * 0.15, glassZ - 0.02);
+  glasses.add(armL);
+
+  const armLenR = Math.max(0.06, Math.abs(faceEdgeHalfW - (eyeRX + rimRadius)));
+  const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.008, armLenR, 8), frameMat);
+  armR.rotation.z = Math.PI / 2;
+  armR.position.set(eyeRX + rimRadius + armLenR * 0.45, eyeRY + rimRadius * 0.15, glassZ - 0.02);
+  glasses.add(armR);
+
   glasses.visible = false;
 
   return { bow, tiara, flowerCrown, earrings, glasses };

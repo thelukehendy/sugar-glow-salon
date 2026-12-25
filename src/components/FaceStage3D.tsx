@@ -1180,7 +1180,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       const roughnessMap = new THREE.CanvasTexture(gloss);
       texturesRef.current = { colorMap, emissiveMap, roughnessMap };
 
-      const anchors = FACE_POLYGONS[character.id]?.anchors;
+      const facePoly = FACE_POLYGONS[character.id];
+      const anchors = facePoly?.anchors;
       const faceGeo = buildContouredFaceGeometry(character.landmarks, anchors);
       const faceMat = new THREE.MeshStandardMaterial({
         map: colorMap,
@@ -1196,7 +1197,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
       faceRoot.add(buildMirrorFrameGroup());
 
-      const accessories = buildAccessoryGroups(anchors);
+      const accessories = buildAccessoryGroups(anchors, character.landmarks, facePoly);
       Object.values(accessories).forEach((grp) => faceRoot.add(grp));
 
       const dust = buildFairyDustPoints();
@@ -1265,16 +1266,12 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         const targetZ = 5.2 / Math.max(0.78, Math.min(1.5, propsRef.current.zoom));
         camera.position.z += (targetZ - camera.position.z) * 0.12;
 
-        if (propsRef.current.autoSpinShowcase) {
-          stateRef.current.targetYaw = Math.sin(t * 0.9) * 0.58;
-          stateRef.current.targetPitch = Math.sin(t * 0.45) * 0.14;
-        }
-
-        stateRef.current.yaw += (stateRef.current.targetYaw - stateRef.current.yaw) * 0.14;
-        stateRef.current.pitch += (stateRef.current.targetPitch - stateRef.current.pitch) * 0.14;
-        faceRoot.rotation.y = stateRef.current.yaw;
-        faceRoot.rotation.x = stateRef.current.pitch;
-        faceRoot.position.y = Math.sin(t * 1.4) * 0.03;
+        // Keep HD Studio Vanity Mirror flat at (0, 0, 0) for zero face distortion;
+        // shimmer the key light subtly so glitter, lip gloss & tiara gems twinkle!
+        faceRoot.rotation.set(0, 0, 0);
+        faceRoot.position.y = 0;
+        keyLight.position.x = 2.0 + Math.sin(t * 1.1) * 0.85;
+        keyLight.position.y = 2.5 + Math.cos(t * 0.8) * 0.45;
 
         dust.rotation.y = Math.sin(t * 0.12) * 0.08;
         dust.position.y = Math.sin(t * 0.65) * 0.06;
@@ -1375,17 +1372,11 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       soundEngine.init();
       e.currentTarget.setPointerCapture(e.pointerId);
       const p = propsRef.current;
-      const isRightClick = e.button === 2;
-      const shouldSpin = p.spinMode || isRightClick || p.readOnly;
+      if (p.readOnly) return;
 
       stateRef.current.isDragging = true;
-      stateRef.current.isSpinDrag = shouldSpin;
+      stateRef.current.isSpinDrag = false;
       stateRef.current.lastPointer = { x: e.clientX, y: e.clientY };
-
-      if (shouldSpin) {
-        p.onSpinUsed();
-        return;
-      }
 
       const uv = getFaceUV(e.clientX, e.clientY);
       if (uv) {
@@ -1405,21 +1396,6 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       }
 
       if (!stateRef.current.isDragging) return;
-
-      if (stateRef.current.isSpinDrag) {
-        const dx = e.clientX - stateRef.current.lastPointer.x;
-        const dy = e.clientY - stateRef.current.lastPointer.y;
-        stateRef.current.lastPointer = { x: e.clientX, y: e.clientY };
-        stateRef.current.targetYaw = Math.max(
-          -0.9,
-          Math.min(0.9, stateRef.current.targetYaw + dx * 0.0085)
-        );
-        stateRef.current.targetPitch = Math.max(
-          -0.46,
-          Math.min(0.46, stateRef.current.targetPitch + dy * 0.007)
-        );
-        return;
-      }
 
       const uv = getFaceUV(e.clientX, e.clientY);
       if (!uv) {
@@ -1453,8 +1429,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       stateRef.current.lastUV = null;
     };
 
-    const cursorEmoji = spinMode || readOnly
-      ? '🔄'
+    const cursorEmoji = readOnly
+      ? '✨'
       : step === 'clean'
         ? '🫧'
         : step === 'zits'
@@ -1469,7 +1445,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
     return (
       <div
-        className={`face-stage-shell ${spinMode || readOnly ? 'mode-spin' : 'mode-paint'}`}
+        className={`face-stage-shell ${readOnly ? 'mode-spin' : 'mode-paint'}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

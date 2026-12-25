@@ -18,7 +18,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       <div className="logo-card">
         <div className="logo-crown">👑</div>
         <h1 className="logo-title">Sugar Glow Salon</h1>
-        <div className="logo-subtitle">✨ Magical 3D Candyland Makeover Studio ✨</div>
+        <div className="logo-subtitle">✨ Magical Candyland Makeover Studio ✨</div>
       </div>
 
       <div className="menu-actions">

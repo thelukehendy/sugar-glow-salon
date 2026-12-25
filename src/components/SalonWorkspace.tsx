@@ -457,31 +457,22 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 3D Controls Bar */}
+          {/* HD Vanity Mirror Controls Bar */}
           <div className="stage-controls">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                className={`candy-btn btn-sm ${spinMode ? 'btn-lavender' : 'btn-sky'}`}
-                onMouseEnter={() => soundEngine.playHover()}
-                onClick={() => {
-                  soundEngine.playPop(1.1);
-                  setSpinMode((s) => !s);
-                }}
-              >
-                {spinMode ? '🖌️ Back to Paint' : '🔄 Spin 3D'}
-              </button>
-
-              <button
-                className="candy-btn btn-soft btn-sm"
-                onMouseEnter={() => soundEngine.playHover()}
-                onClick={() => {
-                  soundEngine.playPop(0.95);
-                  stageRef.current?.resetView();
-                  setZoom(1.0);
-                }}
-              >
-                Center
-              </button>
+              {Math.abs(zoom - 1.0) > 0.01 && (
+                <button
+                  className="candy-btn btn-soft btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    soundEngine.playPop(0.95);
+                    stageRef.current?.resetView();
+                    setZoom(1.0);
+                  }}
+                >
+                  🔍 Reset Zoom
+                </button>
+              )}
 
               {step === 'makeup' && (
                 <button
@@ -615,7 +606,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                 </div>
               ) : (
                 <div style={{ fontSize: '0.82rem', color: '#7c4d84', fontWeight: 700 }}>
-                  Tap every rosy bump on the 3D face (try spinning to check the cheeks!)
+                  Tap every rosy bump gently to help her skin glow!
                 </div>
               )}
 
@@ -1024,10 +1015,10 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* 3D Accessories / Tiaras */}
+              {/* Accessories / Tiaras */}
               <div>
                 <div className="tray-section-title">
-                  <span>👑 3D Tiaras &amp; Jewels</span>
+                  <span>👑 Tiaras, Jewels &amp; Glasses</span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   {accessoryItems.map((acc) => {
