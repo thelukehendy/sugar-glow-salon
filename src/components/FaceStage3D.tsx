@@ -1,0 +1,1538 @@
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import {
+  AccessoryId,
+  Character,
+  MakeupToolId,
+  StampId,
+  StepId,
+  ZitSpot,
+} from '../types';
+import { FACE_POLYGONS } from '../data/facePolygons';
+import {
+  buildAccessoryGroups,
+  buildContouredFaceGeometry,
+  buildFairyDustPoints,
+  buildMirrorFrameGroup,
+} from '../three/faceMeshBuilder';
+import { drawStamp } from '../three/stampPainter';
+import {
+  buildMakeupZoneMasks,
+  drawZoneGuide,
+  getZoneForTool,
+  isPointInsideEye,
+  isPointInsideFace,
+  MakeupZoneMasks,
+} from '../three/makeupZones';
+import { soundEngine } from '../audio/soundEngine';
+
+export interface FaceStage3DHandle {
+  undoMakeup: () => void;
+  clearMakeup: () => void;
+  triggerMaskRinse: () => void;
+  captureSnapshot: (maxWidth?: number, quality?: number) => string;
+  resetView: () => void;
+  getMetrics: () => {
+    cleanPct: number;
+    zitsTotal: number;
+    zitsCleared: number;
+    maskPct: number;
+    makeupStrokes: number;
+  };
+}
+
+interface FaceStage3DProps {
+  character: Character;
+  step: StepId;
+  spinMode: boolean;
+  zoom: number;
+  brushSize: number; // 22..58 canvas px
+  selectedColor: string;
+  activeMakeupTool: MakeupToolId;
+  stayInLines?: boolean;
+  zoneIntensity?: Record<'eyeshadow' | 'eyeliner' | 'blush' | 'highlighter' | 'lips', number>;
+  selectedStamp: StampId;
+  selectedStampUnlocked?: boolean;
+  activeMaskColor: string;
+  activeMaskShimmer?: boolean;
+  cleanserPower: number;
+  zitToolPower: number;
+  maskPhase: 'apply' | 'soak' | 'done';
+  activeAccessories: Record<AccessoryId, boolean>;
+  hasSupplyForStep: boolean;
+  onSupplyNeeded: () => void;
+  onCleanProgress: (pct: number) => void;
+  onZitProgress: (cleared: number, total: number) => void;
+  onMaskProgress: (pct: number) => void;
+  onMakeupAction: (tool: MakeupToolId) => void;
+  onSpinUsed: () => void;
+  onConsumeActiveSupply: () => void;
+  autoSpinShowcase?: boolean;
+  readOnly?: boolean;
+}
+
+const TEX_SIZE = 1024;
+const SAMPLE_SIZE = 128;
+
+interface UndoSnapshot {
+  shadowPaint: ImageData;
+  linerPaint: ImageData;
+  blushPaint: ImageData;
+  highlightPaint: ImageData;
+  lipsPaint: ImageData;
+  artOverlay: ImageData;
+  sparkle: ImageData;
+  gloss: ImageData;
+}
+
+export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>(
+  (
+    {
+      character,
+      step,
+      spinMode,
+      zoom,
+      brushSize,
+      selectedColor,
+      activeMakeupTool,
+      stayInLines = true,
+      zoneIntensity = { eyeshadow: 1, eyeliner: 1, blush: 1, highlighter: 1, lips: 1 },
+      selectedStamp,
+      selectedStampUnlocked = true,
+      activeMaskColor,
+      activeMaskShimmer,
+      cleanserPower,
+      zitToolPower,
+      maskPhase,
+      activeAccessories,
+      hasSupplyForStep,
+      onSupplyNeeded,
+      onCleanProgress,
+      onZitProgress,
+      onMaskProgress,
+      onMakeupAction,
+      onSpinUsed,
+      onConsumeActiveSupply,
+      autoSpinShowcase = false,
+      readOnly = false,
+    },
+    ref
+  ) => {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const [loadingPortrait, setLoadingPortrait] = useState(true);
+    const [portraitError, setPortraitError] = useState<string | null>(null);
+    const [retryTick, setRetryTick] = useState(0);
+    const [cursorPos, setCursorPos] = useState<{ x: number; y: number; visible: boolean }>({
+      x: 0,
+      y: 0,
+      visible: false,
+    });
+    const [particles, setParticles] = useState<
+      Array<{ id: number; x: number; y: number; emoji: string }>
+    >([]);
+
+    const propsRef = useRef({
+      step,
+      spinMode,
+      zoom,
+      brushSize,
+      selectedColor,
+      activeMakeupTool,
+      stayInLines,
+      zoneIntensity,
+      selectedStamp,
+      selectedStampUnlocked,
+      activeMaskColor,
+      activeMaskShimmer,
+      cleanserPower,
+      zitToolPower,
+      maskPhase,
+      hasSupplyForStep,
+      autoSpinShowcase,
+      readOnly,
+      onSupplyNeeded,
+      onCleanProgress,
+      onZitProgress,
+      onMaskProgress,
+      onMakeupAction,
+      onSpinUsed,
+      onConsumeActiveSupply,
+    });
+    useEffect(() => {
+      propsRef.current = {
+        step,
+        spinMode,
+        zoom,
+        brushSize,
+        selectedColor,
+        activeMakeupTool,
+        stayInLines,
+        zoneIntensity,
+        selectedStamp,
+        selectedStampUnlocked,
+        activeMaskColor,
+        activeMaskShimmer,
+        cleanserPower,
+        zitToolPower,
+        maskPhase,
+        hasSupplyForStep,
+        autoSpinShowcase,
+        readOnly,
+        onSupplyNeeded,
+        onCleanProgress,
+        onZitProgress,
+        onMaskProgress,
+        onMakeupAction,
+        onSpinUsed,
+        onConsumeActiveSupply,
+      };
+    });
+
+    // Dedicated per-zone paint canvases — composited in a SINGLE soft-masked pass inside recompose()!
+    const layersRef = useRef<{
+      base: HTMLCanvasElement;
+      dirt: HTMLCanvasElement;
+      maskPaint: HTMLCanvasElement;
+      shadowPaint: HTMLCanvasElement;
+      linerPaint: HTMLCanvasElement;
+      blushPaint: HTMLCanvasElement;
+      highlightPaint: HTMLCanvasElement;
+      lipsPaint: HTMLCanvasElement;
+      artOverlay: HTMLCanvasElement;
+      layerScratch: HTMLCanvasElement;
+      sparkle: HTMLCanvasElement;
+      gloss: HTMLCanvasElement;
+      composite: HTMLCanvasElement;
+      sample: HTMLCanvasElement;
+      sampleSkin: HTMLCanvasElement;
+    } | null>(null);
+
+    const zonesRef = useRef<MakeupZoneMasks | null>(null);
+
+    const texturesRef = useRef<{
+      colorMap: THREE.CanvasTexture;
+      emissiveMap: THREE.CanvasTexture;
+      roughnessMap: THREE.CanvasTexture;
+    } | null>(null);
+
+    const sceneRefs = useRef<{
+      renderer: THREE.WebGLRenderer;
+      scene: THREE.Scene;
+      camera: THREE.PerspectiveCamera;
+      faceRoot: THREE.Group;
+      faceMesh: THREE.Mesh;
+      accessories: Record<AccessoryId, THREE.Group>;
+      dust: THREE.Points;
+    } | null>(null);
+
+    const stateRef = useRef({
+      yaw: 0,
+      pitch: 0,
+      targetYaw: 0,
+      targetPitch: 0,
+      dirty: false,
+      isDragging: false,
+      isSpinDrag: false,
+      lastPointer: { x: 0, y: 0 },
+      lastUV: null as { u: number; v: number } | null,
+      totalInitialDirt: 1,
+      cleanPct: 0,
+      maskPct: 0,
+      maskGlowBoost: 0,
+      zits: [] as ZitSpot[],
+      makeupStrokes: 0,
+      undoStack: [] as UndoSnapshot[],
+      guideUntilMs: 0,
+      suppressGuide: false,
+      consumedSupplyForStep: {
+        clean: false,
+        zits: false,
+        mask: false,
+      },
+      particleSeq: 0,
+      lastParticleAt: 0,
+      lastGlitterAt: 0,
+      lastMetricScanAt: 0,
+      rinseAnimating: false,
+      rinseAlpha: 1,
+      skinSamplePixels: null as Uint8ClampedArray | null,
+    });
+
+    const spawnBurst = (clientX: number, clientY: number, emoji: string, throttleMs = 110) => {
+      const now = performance.now();
+      if (now - stateRef.current.lastParticleAt < throttleMs) return;
+      stateRef.current.lastParticleAt = now;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const id = ++stateRef.current.particleSeq;
+      setParticles((prev) => [...prev.slice(-14), { id, x, y, emoji }]);
+      window.setTimeout(() => {
+        setParticles((prev) => prev.filter((p) => p.id !== id));
+      }, 650);
+    };
+
+    const makeCanvas = (w = TEX_SIZE, h = TEX_SIZE) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      return c;
+    };
+
+    const paintDirtLayer = (ctx: CanvasRenderingContext2D, char: Character) => {
+      ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+      const fp = FACE_POLYGONS[char.id];
+      const cx = TEX_SIZE * 0.5;
+      const cy = TEX_SIZE * (fp ? (fp.anchors.foreheadTopY + fp.anchors.chinY) * 0.5 : char.landmarks.faceCenterY);
+      const rx = TEX_SIZE * (fp ? (fp.anchors.faceRightX - fp.anchors.faceLeftX) * 0.44 : char.landmarks.faceRx * 0.9);
+      const ry = TEX_SIZE * (fp ? (fp.anchors.chinY - fp.anchors.foreheadTopY) * 0.42 : char.landmarks.faceRy * 0.85);
+
+      const smudges = [
+        { dx: -0.45, dy: 0.22, r: 85, c: 'rgba(176, 124, 88, 0.55)' },
+        { dx: 0.44, dy: 0.18, r: 82, c: 'rgba(166, 118, 86, 0.52)' },
+        { dx: -0.06, dy: -0.52, r: 92, c: 'rgba(170, 120, 90, 0.50)' },
+        { dx: 0.24, dy: -0.46, r: 72, c: 'rgba(205, 132, 158, 0.45)' },
+        { dx: -0.05, dy: 0.08, r: 66, c: 'rgba(162, 114, 82, 0.48)' },
+        { dx: 0.04, dy: 0.54, r: 74, c: 'rgba(164, 118, 86, 0.48)' },
+        { dx: -0.28, dy: 0.44, r: 62, c: 'rgba(195, 128, 160, 0.42)' },
+      ];
+
+      smudges.forEach((s) => {
+        const x = cx + s.dx * rx;
+        const y = cy + s.dy * ry;
+        const g = ctx.createRadialGradient(x, y, 8, x, y, s.r);
+        g.addColorStop(0, s.c);
+        g.addColorStop(0.6, s.c.replace(/0\.\d+\)/, '0.26)'));
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      for (let i = 0; i < 24; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 0.15 + Math.random() * 0.68;
+        const u = (cx + Math.cos(ang) * rx * dist) / TEX_SIZE;
+        const v = (cy + Math.sin(ang) * ry * dist) / TEX_SIZE;
+        if (isPointInsideEye(u, v, char.id)) continue;
+        if (!isPointInsideFace(u, v, char.id)) continue;
+        ctx.fillStyle = i % 4 === 0 ? 'rgba(235, 120, 175, 0.7)' : 'rgba(145, 96, 68, 0.65)';
+        ctx.beginPath();
+        ctx.arc(u * TEX_SIZE, v * TEX_SIZE, 4 + Math.random() * 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    const generateZits = (char: Character): ZitSpot[] => {
+      const [minZ, maxZ] = char.zitCountRange;
+      const count = minZ + Math.floor(Math.random() * (maxZ - minZ + 1));
+      const fp = FACE_POLYGONS[char.id];
+      const candidates: Array<{ u: number; v: number }> = fp
+        ? [
+            { u: fp.leftCheek[0][0] * 0.5 + fp.leftCheek[10][0] * 0.5, v: fp.leftCheek[0][1] },
+            { u: fp.rightCheek[0][0] * 0.5 + fp.rightCheek[10][0] * 0.5, v: fp.rightCheek[0][1] },
+            { u: 0.48, v: fp.anchors.foreheadTopY + 0.05 },
+            { u: 0.55, v: fp.anchors.foreheadTopY + 0.065 },
+            { u: 0.51, v: fp.anchors.mouthCenter[1] + (fp.anchors.chinY - fp.anchors.mouthCenter[1]) * 0.48 },
+            { u: fp.anchors.noseTip[0] + 0.025, v: fp.anchors.noseTip[1] - 0.008 },
+          ]
+        : [
+            { u: 0.5 - char.landmarks.cheekX * 0.85, v: char.landmarks.cheekY },
+            { u: 0.5 + char.landmarks.cheekX * 0.85, v: char.landmarks.cheekY },
+            { u: 0.48, v: char.landmarks.faceCenterY - 0.14 },
+          ];
+
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+      }
+      return candidates.slice(0, count).map((pt, i) => ({
+        id: `zit_${i}`,
+        u: pt.u + (Math.random() - 0.5) * 0.018,
+        v: pt.v + (Math.random() - 0.5) * 0.014,
+        radius: 15 + Math.random() * 4,
+        cleared: false,
+        healAnim: 0,
+      }));
+    };
+
+    const measureAlphaSum = (source: HTMLCanvasElement, sample: HTMLCanvasElement): number => {
+      const sctx = sample.getContext('2d');
+      if (!sctx) return 0;
+      sctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+      sctx.drawImage(source, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+      const data = sctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
+      let sum = 0;
+      for (let i = 3; i < data.length; i += 4) sum += data[i];
+      return sum;
+    };
+
+    const measureMaskCoverage = (
+      maskPaint: HTMLCanvasElement,
+      sample: HTMLCanvasElement
+    ): number => {
+      const skinData = stateRef.current.skinSamplePixels;
+      const sctx = sample.getContext('2d');
+      if (!sctx || !skinData) return 0;
+      sctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+      sctx.drawImage(maskPaint, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+      const data = sctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
+      let inside = 0;
+      let painted = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (skinData[i] < 120) continue;
+        inside++;
+        if (data[i] > 55) painted++;
+      }
+      return inside ? Math.min(100, Math.round((painted / inside) * 112)) : 100;
+    };
+
+    /**
+     * Draw a paint canvas masked ONCE through `zoneMask` onto `destCtx`
+     * with clean blend mode & opacity — preserves soft feathered Gaussian edges!
+     */
+    const compositeMaskedLayer = (
+      destCtx: CanvasRenderingContext2D,
+      scratch: HTMLCanvasElement,
+      paint: HTMLCanvasElement,
+      zoneMask: HTMLCanvasElement,
+      blend: GlobalCompositeOperation,
+      alpha: number
+    ) => {
+      if (alpha <= 0.005) return;
+      const sc = scratch.getContext('2d');
+      if (!sc) return;
+      sc.save();
+      sc.globalCompositeOperation = 'source-over';
+      sc.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+      sc.drawImage(paint, 0, 0);
+      sc.globalCompositeOperation = 'destination-in';
+      sc.drawImage(zoneMask, 0, 0);
+      sc.restore();
+
+      destCtx.save();
+      destCtx.globalCompositeOperation = blend;
+      destCtx.globalAlpha = alpha;
+      destCtx.drawImage(scratch, 0, 0);
+      destCtx.restore();
+    };
+
+    const recompose = () => {
+      const layers = layersRef.current;
+      const textures = texturesRef.current;
+      const zones = zonesRef.current;
+      if (!layers || !textures || !zones) return;
+
+      const ctx = layers.composite.getContext('2d');
+      if (!ctx) return;
+
+      ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+      // 1. Base portrait
+      ctx.drawImage(layers.base, 0, 0);
+
+      // 2. Healthy post-mask glowing skin sheen
+      if (stateRef.current.maskGlowBoost > 0.01) {
+        const g = ctx.createRadialGradient(
+          TEX_SIZE * 0.5,
+          TEX_SIZE * 0.46,
+          40,
+          TEX_SIZE * 0.5,
+          TEX_SIZE * 0.46,
+          TEX_SIZE * 0.25
+        );
+        g.addColorStop(0, `rgba(255, 244, 248, ${0.14 * stateRef.current.maskGlowBoost})`);
+        g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        const sc = layers.layerScratch.getContext('2d');
+        if (sc) {
+          sc.save();
+          sc.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+          sc.fillStyle = g;
+          sc.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+          sc.globalCompositeOperation = 'destination-in';
+          sc.drawImage(zones.faceSkin, 0, 0);
+          sc.restore();
+          ctx.drawImage(layers.layerScratch, 0, 0);
+        }
+      }
+
+      // 3. Dirt layer (Step 1)
+      ctx.drawImage(layers.dirt, 0, 0);
+
+      // 4. Cute cartoon blemishes (Step 2)
+      for (const z of stateRef.current.zits) {
+        if (z.cleared && z.healAnim <= 0) continue;
+        const x = z.u * TEX_SIZE;
+        const y = z.v * TEX_SIZE;
+        const r = z.radius * (z.cleared ? 1 + (1 - z.healAnim) * 0.7 : 1);
+        ctx.save();
+        ctx.globalAlpha = z.cleared ? z.healAnim : 1;
+        const g = ctx.createRadialGradient(x - r * 0.25, y - r * 0.25, 2, x, y, r * 1.45);
+        g.addColorStop(0, z.cleared ? '#fff8b8' : '#ffd1dc');
+        g.addColorStop(0.35, z.cleared ? '#fde047' : '#ff6b8a');
+        g.addColorStop(0.75, z.cleared ? 'rgba(255,224,102,0.2)' : 'rgba(235, 92, 120, 0.5)');
+        g.addColorStop(1, 'rgba(255, 107, 138, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, r * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+        if (!z.cleared) {
+          ctx.fillStyle = 'rgba(255,255,255,0.68)';
+          ctx.beginPath();
+          ctx.arc(x - r * 0.22, y - r * 0.22, r * 0.22, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 5. Face mask layer (Step 3) — SINGLE-PASS masked against MediaPipe faceSkin!
+      if (stateRef.current.rinseAlpha > 0.01) {
+        compositeMaskedLayer(
+          ctx,
+          layers.layerScratch,
+          layers.maskPaint,
+          zones.faceSkin,
+          'source-over',
+          stateRef.current.rinseAlpha * 0.84
+        );
+      }
+
+      // 6. Step 4 Airbrushed Per-Zone Makeup (single-pass soft feathered mask per zone!)
+      const p = propsRef.current;
+      const shadowZone = p.stayInLines ? zones.eyeshadow : zones.faceSkin;
+      const linerZone = p.stayInLines ? zones.eyeliner : zones.faceSkin;
+      const blushZone = p.stayInLines ? zones.blush : zones.faceSkin;
+      const hlZone = p.stayInLines ? zones.highlighter : zones.faceSkin;
+      const lipsZone = p.stayInLines ? zones.lips : zones.faceSkin;
+
+      // Eyeshadow: vivid silky pigment clearly visible on all skin tones!
+      const zInt = p.zoneIntensity;
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.shadowPaint,
+        shadowZone,
+        'multiply',
+        Math.min(1, 0.68 * zInt.eyeshadow)
+      );
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.shadowPaint,
+        shadowZone,
+        'source-over',
+        Math.min(1, 0.34 * zInt.eyeshadow)
+      );
+
+      // Eyeliner: crisp upper lash line + delicate subtle wing
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.linerPaint,
+        linerZone,
+        'source-over',
+        Math.min(1, 0.92 * zInt.eyeliner)
+      );
+
+      // Blush: rich soft rosy feathered apples of cheeks
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.blushPaint,
+        blushZone,
+        'multiply',
+        Math.min(1, 0.54 * zInt.blush)
+      );
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.blushPaint,
+        blushZone,
+        'source-over',
+        Math.min(1, 0.22 * zInt.blush)
+      );
+
+      // Highlighter: luminous dewy gleam clearly visible without opaque patches!
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.highlightPaint,
+        hlZone,
+        'screen',
+        Math.min(1, 0.58 * zInt.highlighter)
+      );
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.highlightPaint,
+        hlZone,
+        'source-over',
+        Math.min(1, 0.14 * zInt.highlighter)
+      );
+
+      // Lips: natural vivid glossy tint keeping lip creases & smile lines
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.lipsPaint,
+        lipsZone,
+        'multiply',
+        Math.min(1, 0.68 * zInt.lips)
+      );
+      compositeMaskedLayer(
+        ctx,
+        layers.layerScratch,
+        layers.lipsPaint,
+        lipsZone,
+        'source-over',
+        Math.min(1, 0.32 * zInt.lips)
+      );
+
+      // Glitter & Stamps: crisp overlay clipped strictly inside faceSkin
+      compositeMaskedLayer(ctx, layers.layerScratch, layers.artOverlay, zones.faceSkin, 'source-over', 1.0);
+
+      // 7. Whisper-soft temporary fairy guide (fades out cleanly after 1.4s or when painting!)
+      const nowMs = performance.now();
+      if (
+        p.step === 'makeup' &&
+        p.stayInLines &&
+        !p.spinMode &&
+        !p.readOnly &&
+        !stateRef.current.suppressGuide &&
+        nowMs < stateRef.current.guideUntilMs
+      ) {
+        const remain = (stateRef.current.guideUntilMs - nowMs) / 500;
+        const fade = Math.max(0, Math.min(1, remain));
+        drawZoneGuide(ctx, p.activeMakeupTool, character.id, fade, TEX_SIZE);
+      }
+
+      textures.colorMap.needsUpdate = true;
+      textures.emissiveMap.needsUpdate = true;
+      textures.roughnessMap.needsUpdate = true;
+      stateRef.current.dirty = false;
+    };
+
+    const pushUndoSnapshot = () => {
+      const l = layersRef.current;
+      if (!l) return;
+      const snap: UndoSnapshot = {
+        shadowPaint: l.shadowPaint.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        linerPaint: l.linerPaint.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        blushPaint: l.blushPaint.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        highlightPaint: l.highlightPaint.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        lipsPaint: l.lipsPaint.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        artOverlay: l.artOverlay.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        sparkle: l.sparkle.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+        gloss: l.gloss.getContext('2d')!.getImageData(0, 0, TEX_SIZE, TEX_SIZE),
+      };
+      const stack = stateRef.current.undoStack;
+      stack.push(snap);
+      if (stack.length > 14) stack.shift();
+    };
+
+    const applyAtUV = (u: number, v: number, isClickStart: boolean, clientX: number, clientY: number) => {
+      const p = propsRef.current;
+      const layers = layersRef.current;
+      const zones = zonesRef.current;
+      if (!layers || !zones || p.readOnly) return;
+
+      const x = u * TEX_SIZE;
+      const y = v * TEX_SIZE;
+
+      if (p.step === 'clean') {
+        if (!p.hasSupplyForStep && !stateRef.current.consumedSupplyForStep.clean) {
+          p.onSupplyNeeded();
+          return;
+        }
+        if (!stateRef.current.consumedSupplyForStep.clean) {
+          stateRef.current.consumedSupplyForStep.clean = true;
+          p.onConsumeActiveSupply();
+        }
+
+        const ctx = layers.dirt.getContext('2d');
+        if (!ctx) return;
+        const r = p.brushSize * 1.45 * p.cleanserPower;
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
+        g.addColorStop(0, 'rgba(0,0,0,1)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        soundEngine.playBubble();
+        spawnBurst(clientX, clientY, '🫧', 120);
+        stateRef.current.dirty = true;
+
+        const now = performance.now();
+        if (now - stateRef.current.lastMetricScanAt > 140 || isClickStart) {
+          stateRef.current.lastMetricScanAt = now;
+          const remaining = measureAlphaSum(layers.dirt, layers.sample);
+          const pct = Math.min(
+            100,
+            Math.max(0, Math.round((1 - remaining / Math.max(1, stateRef.current.totalInitialDirt)) * 112))
+          );
+          if (pct > stateRef.current.cleanPct) {
+            stateRef.current.cleanPct = pct;
+            p.onCleanProgress(pct);
+          }
+        }
+        return;
+      }
+
+      if (p.step === 'zits') {
+        const hitRadius = (36 * p.zitToolPower) / TEX_SIZE;
+        let clearedAny = false;
+        for (const z of stateRef.current.zits) {
+          if (z.cleared) continue;
+          const d = Math.hypot(u - z.u, v - z.v);
+          if (d <= hitRadius + z.radius / TEX_SIZE) {
+            if (!p.hasSupplyForStep && !stateRef.current.consumedSupplyForStep.zits) {
+              p.onSupplyNeeded();
+              return;
+            }
+            if (!stateRef.current.consumedSupplyForStep.zits) {
+              stateRef.current.consumedSupplyForStep.zits = true;
+              p.onConsumeActiveSupply();
+            }
+            z.cleared = true;
+            z.healAnim = 1.0;
+            clearedAny = true;
+            soundEngine.playZitPop();
+            spawnBurst(clientX, clientY, '⭐', 40);
+          }
+        }
+        if (clearedAny) {
+          const clearedCount = stateRef.current.zits.filter((z) => z.cleared).length;
+          p.onZitProgress(clearedCount, stateRef.current.zits.length);
+          stateRef.current.dirty = true;
+        }
+        return;
+      }
+
+      if (p.step === 'mask') {
+        if (p.maskPhase !== 'apply') return;
+        if (!p.hasSupplyForStep && !stateRef.current.consumedSupplyForStep.mask) {
+          p.onSupplyNeeded();
+          return;
+        }
+        if (!stateRef.current.consumedSupplyForStep.mask) {
+          stateRef.current.consumedSupplyForStep.mask = true;
+          p.onConsumeActiveSupply();
+        }
+
+        const ctx = layers.maskPaint.getContext('2d');
+        if (!ctx) return;
+        // Uniform smooth creamy coat — solid inner core eliminates zebra/scanline striping!
+        const r = p.brushSize * 1.6;
+        const solidColor = p.activeMaskColor.replace(/rgba?\(([^)]+),\s*[\d.]+\)/, 'rgb($1)');
+        ctx.save();
+        ctx.globalAlpha = 1.0;
+        const g = ctx.createRadialGradient(x, y, r * 0.72, x, y, r);
+        g.addColorStop(0, solidColor);
+        g.addColorStop(0.84, solidColor);
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (p.activeMaskShimmer && Math.random() > 0.58) {
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(
+            x + (Math.random() - 0.5) * r * 0.8,
+            y + (Math.random() - 0.5) * r * 0.8,
+            2 + Math.random() * 3,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+        ctx.restore();
+
+        soundEngine.playBrush();
+        spawnBurst(clientX, clientY, '✨', 150);
+        stateRef.current.dirty = true;
+
+        const now = performance.now();
+        if (now - stateRef.current.lastMetricScanAt > 170 || isClickStart) {
+          stateRef.current.lastMetricScanAt = now;
+          const pct = measureMaskCoverage(layers.maskPaint, layers.sample);
+          if (pct > stateRef.current.maskPct) {
+            stateRef.current.maskPct = pct;
+            // Smooth out final coat once nearly full so it looks like silky frosting!
+            if (pct >= 90) {
+              ctx.save();
+              ctx.globalAlpha = 1.0;
+              ctx.fillStyle = solidColor;
+              ctx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+              ctx.restore();
+            }
+            p.onMaskProgress(pct);
+          }
+        }
+        return;
+      }
+
+      if (p.step === 'makeup') {
+        // Hide the temporary guide smoothly the moment the player starts painting!
+        stateRef.current.guideUntilMs = 0;
+
+        const tool = p.activeMakeupTool;
+        const sCtx = layers.sparkle.getContext('2d')!;
+        const gCtx = layers.gloss.getContext('2d')!;
+
+        if (tool === 'stamp') {
+          if (!isClickStart) return;
+          // Strict lock guard so locked stamps (e.g. Heart Gem when unowned) can NEVER be stamped!
+          if (!p.selectedStampUnlocked) {
+            p.onSupplyNeeded();
+            return;
+          }
+          if (isPointInsideEye(u, v, character.id) || !isPointInsideFace(u, v, character.id)) {
+            return;
+          }
+          pushUndoSnapshot();
+          const aCtx = layers.artOverlay.getContext('2d')!;
+          drawStamp(
+            aCtx,
+            sCtx,
+            gCtx,
+            p.selectedStamp,
+            x,
+            y,
+            p.brushSize * 1.1,
+            p.selectedColor
+          );
+          soundEngine.playGemPlace();
+          spawnBurst(clientX, clientY, '💎', 20);
+          stateRef.current.makeupStrokes += 1;
+          stateRef.current.dirty = true;
+          p.onMakeupAction(tool);
+          return;
+        }
+
+        if (isClickStart) {
+          pushUndoSnapshot();
+          stateRef.current.makeupStrokes += 1;
+          p.onMakeupAction(tool);
+        }
+
+        if (tool === 'eraser') {
+          const allPaint = [
+            layers.shadowPaint,
+            layers.linerPaint,
+            layers.blushPaint,
+            layers.highlightPaint,
+            layers.lipsPaint,
+            layers.artOverlay,
+            layers.sparkle,
+          ];
+          const r = p.brushSize * 0.95;
+          allPaint.forEach((cv) => {
+            const c = cv.getContext('2d')!;
+            c.save();
+            c.globalCompositeOperation = 'destination-out';
+            const g = c.createRadialGradient(x, y, 2, x, y, r);
+            g.addColorStop(0, 'rgba(0,0,0,0.96)');
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            c.fillStyle = g;
+            c.beginPath();
+            c.arc(x, y, r, 0, Math.PI * 2);
+            c.fill();
+            c.restore();
+          });
+          gCtx.save();
+          const rg = gCtx.createRadialGradient(x, y, 2, x, y, r);
+          rg.addColorStop(0, '#c8c8c8');
+          rg.addColorStop(1, 'rgba(200,200,200,0)');
+          gCtx.fillStyle = rg;
+          gCtx.beginPath();
+          gCtx.arc(x, y, r, 0, Math.PI * 2);
+          gCtx.fill();
+          gCtx.restore();
+          stateRef.current.dirty = true;
+          return;
+        }
+
+        const paintSoftDab = (canvas: HTMLCanvasElement, radius: number, alpha: number) => {
+          const c = canvas.getContext('2d')!;
+          c.save();
+          c.globalAlpha = alpha;
+          const g = c.createRadialGradient(x, y, radius * 0.12, x, y, radius);
+          g.addColorStop(0, p.selectedColor);
+          g.addColorStop(0.65, p.selectedColor);
+          g.addColorStop(1, 'rgba(255,255,255,0)');
+          c.fillStyle = g;
+          c.beginPath();
+          c.arc(x, y, radius, 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+        };
+
+        if (tool === 'eyeshadow') {
+          paintSoftDab(layers.shadowPaint, p.brushSize * 1.2, Math.min(0.9, 0.58 * p.zoneIntensity.eyeshadow));
+          soundEngine.playBrush();
+        } else if (tool === 'eyeliner') {
+          const c = layers.linerPaint.getContext('2d')!;
+          c.save();
+          c.globalAlpha = Math.min(1, 0.9 * p.zoneIntensity.eyeliner);
+          c.fillStyle = p.selectedColor;
+          c.beginPath();
+          c.arc(x, y, Math.max(8, p.brushSize * 0.44), 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+          soundEngine.playBrush();
+        } else if (tool === 'blush') {
+          paintSoftDab(layers.blushPaint, p.brushSize * 1.85, Math.min(0.85, 0.52 * p.zoneIntensity.blush));
+          soundEngine.playBrush();
+        } else if (tool === 'highlighter') {
+          const c = layers.highlightPaint.getContext('2d')!;
+          const r = p.brushSize * 1.45;
+          c.save();
+          c.globalAlpha = Math.min(0.92, 0.58 * p.zoneIntensity.highlighter);
+          const g = c.createRadialGradient(x, y, 2, x, y, r);
+          g.addColorStop(0, '#fffaf0');
+          g.addColorStop(0.55, p.selectedColor);
+          g.addColorStop(1, 'rgba(255,255,255,0)');
+          c.fillStyle = g;
+          c.beginPath();
+          c.arc(x, y, r, 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+          soundEngine.playBrush();
+        } else if (tool === 'lips') {
+          paintSoftDab(layers.lipsPaint, p.brushSize * 0.95, 0.68);
+          // Glossy wet shine clipped to lips zone!
+          const lZone = zones[getZoneForTool('lips', p.stayInLines)];
+          const sc = layers.layerScratch.getContext('2d')!;
+          sc.save();
+          sc.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+          sc.fillStyle = '#141414';
+          sc.beginPath();
+          sc.arc(x, y, p.brushSize * 0.95, 0, Math.PI * 2);
+          sc.fill();
+          sc.globalCompositeOperation = 'destination-in';
+          sc.drawImage(lZone, 0, 0);
+          sc.restore();
+          gCtx.drawImage(layers.layerScratch, 0, 0);
+          soundEngine.playBrush();
+        } else if (tool === 'glitter') {
+          // Throttle delicate fairy dust so dragging sprinkles magic instead of opaque white snow!
+          const nowG = performance.now();
+          if (!isClickStart && nowG - stateRef.current.lastGlitterAt < 85) return;
+          stateRef.current.lastGlitterAt = nowG;
+          const aCtx = layers.artOverlay.getContext('2d')!;
+          const count = isClickStart ? 3 : 2;
+          for (let i = 0; i < count; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const dist = Math.random() * p.brushSize * 0.95;
+            const gx = x + Math.cos(ang) * dist;
+            const gy = y + Math.sin(ang) * dist;
+            if (isPointInsideEye(gx / TEX_SIZE, gy / TEX_SIZE, character.id)) continue;
+            const sr = 2.0 + Math.random() * 2.8;
+            [aCtx, sCtx].forEach((ctx) => {
+              ctx.save();
+              ctx.translate(gx, gy);
+              ctx.globalAlpha = 0.85;
+              ctx.fillStyle = i === 0 ? '#ffffff' : p.selectedColor;
+              ctx.beginPath();
+              for (let k = 0; k < 8; k++) {
+                const rad = k % 2 === 0 ? sr * 1.5 : sr * 0.38;
+                const a = (k * Math.PI) / 4;
+                if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+                else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+              }
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+            });
+          }
+          soundEngine.playGemPlace();
+          spawnBurst(clientX, clientY, '✨', 140);
+        }
+
+        stateRef.current.dirty = true;
+      }
+    };
+
+    useImperativeHandle(ref, () => ({
+      undoMakeup: () => {
+        const l = layersRef.current;
+        const snap = stateRef.current.undoStack.pop();
+        if (!l || !snap) return;
+        l.shadowPaint.getContext('2d')!.putImageData(snap.shadowPaint, 0, 0);
+        l.linerPaint.getContext('2d')!.putImageData(snap.linerPaint, 0, 0);
+        l.blushPaint.getContext('2d')!.putImageData(snap.blushPaint, 0, 0);
+        l.highlightPaint.getContext('2d')!.putImageData(snap.highlightPaint, 0, 0);
+        l.lipsPaint.getContext('2d')!.putImageData(snap.lipsPaint, 0, 0);
+        l.artOverlay.getContext('2d')!.putImageData(snap.artOverlay, 0, 0);
+        l.sparkle.getContext('2d')!.putImageData(snap.sparkle, 0, 0);
+        l.gloss.getContext('2d')!.putImageData(snap.gloss, 0, 0);
+        soundEngine.playPop(0.85);
+        stateRef.current.dirty = true;
+      },
+      clearMakeup: () => {
+        const l = layersRef.current;
+        if (!l) return;
+        pushUndoSnapshot();
+        [
+          l.shadowPaint,
+          l.linerPaint,
+          l.blushPaint,
+          l.highlightPaint,
+          l.lipsPaint,
+          l.artOverlay,
+          l.sparkle,
+        ].forEach((cv) => cv.getContext('2d')?.clearRect(0, 0, TEX_SIZE, TEX_SIZE));
+        const gCtx = l.gloss.getContext('2d');
+        if (gCtx) {
+          gCtx.fillStyle = '#c8c8c8';
+          gCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+        }
+        soundEngine.playPop(0.75);
+        stateRef.current.dirty = true;
+      },
+      triggerMaskRinse: () => {
+        stateRef.current.rinseAnimating = true;
+        stateRef.current.rinseAlpha = 1;
+        stateRef.current.maskGlowBoost = 1;
+        soundEngine.playStepFanfare();
+      },
+      resetView: () => {
+        stateRef.current.targetYaw = 0;
+        stateRef.current.targetPitch = 0;
+      },
+      captureSnapshot: (maxWidth = 640, quality = 0.85) => {
+        const refs = sceneRefs.current;
+        if (!refs) return '';
+        stateRef.current.suppressGuide = true;
+        recompose();
+        refs.renderer.render(refs.scene, refs.camera);
+        const src = refs.renderer.domElement;
+        const out = document.createElement('canvas');
+        const ratio = src.height / Math.max(1, src.width);
+        out.width = maxWidth;
+        out.height = Math.round(maxWidth * ratio);
+        const ctx = out.getContext('2d');
+        if (ctx) {
+          const bg = ctx.createLinearGradient(0, 0, out.width, out.height);
+          bg.addColorStop(0, '#ffd6ec');
+          bg.addColorStop(0.5, '#fff0fa');
+          bg.addColorStop(1, '#d8f4ff');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, out.width, out.height);
+          ctx.drawImage(src, 0, 0, out.width, out.height);
+        }
+        stateRef.current.suppressGuide = false;
+        recompose();
+        return ctx ? out.toDataURL('image/jpeg', quality) : '';
+      },
+      getMetrics: () => ({
+        cleanPct: stateRef.current.cleanPct,
+        zitsTotal: stateRef.current.zits.length,
+        zitsCleared: stateRef.current.zits.filter((z) => z.cleared).length,
+        maskPct: stateRef.current.maskPct,
+        makeupStrokes: stateRef.current.makeupStrokes,
+      }),
+    }));
+
+    // Initialize Three.js Scene + Canvases ONCE per character
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      let cancelled = false;
+      setLoadingPortrait(true);
+      setPortraitError(null);
+
+      const base = makeCanvas();
+      const dirt = makeCanvas();
+      const maskPaint = makeCanvas();
+      const shadowPaint = makeCanvas();
+      const linerPaint = makeCanvas();
+      const blushPaint = makeCanvas();
+      const highlightPaint = makeCanvas();
+      const lipsPaint = makeCanvas();
+      const artOverlay = makeCanvas();
+      const layerScratch = makeCanvas();
+      const sparkle = makeCanvas();
+      const gloss = makeCanvas();
+      const composite = makeCanvas();
+      const sample = makeCanvas(SAMPLE_SIZE, SAMPLE_SIZE);
+      const sampleSkin = makeCanvas(SAMPLE_SIZE, SAMPLE_SIZE);
+
+      // Build MediaPipe pixel-perfect soft-feathered zone masks!
+      const zones = buildMakeupZoneMasks(character.id, TEX_SIZE);
+      zonesRef.current = zones;
+
+      // Downsample faceSkin once for fast accurate Step 3 coverage measurement
+      const skCtx = sampleSkin.getContext('2d');
+      if (skCtx) {
+        skCtx.drawImage(zones.faceSkin, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+        stateRef.current.skinSamplePixels = skCtx.getImageData(
+          0,
+          0,
+          SAMPLE_SIZE,
+          SAMPLE_SIZE
+        ).data;
+      }
+
+      // Pre-fill base/composite with pastel peach so mesh never flashes black
+      [base, composite].forEach((cv) => {
+        const c = cv.getContext('2d');
+        if (c) {
+          c.fillStyle = '#fce6df';
+          c.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+        }
+      });
+
+      const gCtx = gloss.getContext('2d');
+      if (gCtx) {
+        gCtx.fillStyle = '#c8c8c8';
+        gCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+      }
+
+      layersRef.current = {
+        base,
+        dirt,
+        maskPaint,
+        shadowPaint,
+        linerPaint,
+        blushPaint,
+        highlightPaint,
+        lipsPaint,
+        artOverlay,
+        layerScratch,
+        sparkle,
+        gloss,
+        composite,
+        sample,
+        sampleSkin,
+      };
+
+      stateRef.current.yaw = 0;
+      stateRef.current.pitch = 0;
+      stateRef.current.targetYaw = 0;
+      stateRef.current.targetPitch = 0;
+      stateRef.current.cleanPct = 0;
+      stateRef.current.maskPct = 0;
+      stateRef.current.maskGlowBoost = 0;
+      stateRef.current.rinseAlpha = 1;
+      stateRef.current.rinseAnimating = false;
+      stateRef.current.makeupStrokes = 0;
+      stateRef.current.undoStack = [];
+      stateRef.current.consumedSupplyForStep = { clean: false, zits: false, mask: false };
+
+      const width = container.clientWidth || 560;
+      const height = container.clientHeight || 560;
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        preserveDrawingBuffer: true,
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      // updateStyle=false prevents stamping inline pixel dimensions that push flex/grid siblings offscreen!
+      renderer.setSize(width, height, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
+      container.innerHTML = '';
+      container.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 30);
+      camera.position.set(0, 0, 5.2);
+
+      scene.add(new THREE.AmbientLight(0xfff5fb, 1.32));
+      const keyLight = new THREE.DirectionalLight(0xfff7ee, 1.55);
+      keyLight.position.set(2.4, 2.8, 4.5);
+      scene.add(keyLight);
+
+      const rimPink = new THREE.DirectionalLight(0xff9ad5, 0.85);
+      rimPink.position.set(-3.2, 1.0, 2.2);
+      scene.add(rimPink);
+
+      const rimMint = new THREE.DirectionalLight(0x9eeeff, 0.65);
+      rimMint.position.set(3.2, -1.6, 2.0);
+      scene.add(rimMint);
+
+      const faceRoot = new THREE.Group();
+      scene.add(faceRoot);
+
+      const colorMap = new THREE.CanvasTexture(composite);
+      colorMap.colorSpace = THREE.SRGBColorSpace;
+      colorMap.anisotropy = 4;
+
+      const emissiveMap = new THREE.CanvasTexture(sparkle);
+      emissiveMap.colorSpace = THREE.SRGBColorSpace;
+
+      const roughnessMap = new THREE.CanvasTexture(gloss);
+      texturesRef.current = { colorMap, emissiveMap, roughnessMap };
+
+      const anchors = FACE_POLYGONS[character.id]?.anchors;
+      const faceGeo = buildContouredFaceGeometry(character.landmarks, anchors);
+      const faceMat = new THREE.MeshStandardMaterial({
+        map: colorMap,
+        emissiveMap,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.65,
+        roughnessMap,
+        roughness: 1.0,
+        metalness: 0.04,
+      });
+      const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+      faceRoot.add(faceMesh);
+
+      faceRoot.add(buildMirrorFrameGroup());
+
+      const accessories = buildAccessoryGroups(anchors);
+      Object.values(accessories).forEach((grp) => faceRoot.add(grp));
+
+      const dust = buildFairyDustPoints();
+      scene.add(dust);
+
+      sceneRefs.current = {
+        renderer,
+        scene,
+        camera,
+        faceRoot,
+        faceMesh,
+        accessories,
+        dust,
+      };
+
+      // Load portrait image (skip crossOrigin for same-origin URLs so cached portraits load instantaneously)
+      const img = new Image();
+      if (character.portraitUrl.startsWith('http')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (cancelled) return;
+        const bCtx = base.getContext('2d');
+        if (bCtx) {
+          bCtx.fillStyle = '#fce6df';
+          bCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+          bCtx.drawImage(img, 0, 0, TEX_SIZE, TEX_SIZE);
+        }
+        const dCtx = dirt.getContext('2d');
+        if (dCtx) {
+          paintDirtLayer(dCtx, character);
+          stateRef.current.totalInitialDirt = measureAlphaSum(dirt, sample);
+        }
+        const zits = generateZits(character);
+        stateRef.current.zits = zits;
+        propsRef.current.onZitProgress(0, zits.length);
+        stateRef.current.dirty = true;
+        recompose();
+        setPortraitError(null);
+        setLoadingPortrait(false);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        setLoadingPortrait(false);
+        setPortraitError(`Could not load ${character.name}'s portrait. Please tap Retry!`);
+      };
+      img.src = character.portraitUrl;
+
+      const ro = new ResizeObserver(() => {
+        const w = Math.max(120, container.clientWidth);
+        const h = Math.max(120, container.clientHeight);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      });
+      ro.observe(container);
+
+      let rafId = 0;
+      const clock = new THREE.Clock();
+      const animate = () => {
+        rafId = requestAnimationFrame(animate);
+        const dt = Math.min(0.05, clock.getDelta());
+        const t = clock.elapsedTime;
+        const nowMs = performance.now();
+
+        const targetZ = 5.2 / Math.max(0.78, Math.min(1.5, propsRef.current.zoom));
+        camera.position.z += (targetZ - camera.position.z) * 0.12;
+
+        if (propsRef.current.autoSpinShowcase) {
+          stateRef.current.targetYaw = Math.sin(t * 0.9) * 0.58;
+          stateRef.current.targetPitch = Math.sin(t * 0.45) * 0.14;
+        }
+
+        stateRef.current.yaw += (stateRef.current.targetYaw - stateRef.current.yaw) * 0.14;
+        stateRef.current.pitch += (stateRef.current.targetPitch - stateRef.current.pitch) * 0.14;
+        faceRoot.rotation.y = stateRef.current.yaw;
+        faceRoot.rotation.x = stateRef.current.pitch;
+        faceRoot.position.y = Math.sin(t * 1.4) * 0.03;
+
+        dust.rotation.y = Math.sin(t * 0.12) * 0.08;
+        dust.position.y = Math.sin(t * 0.65) * 0.06;
+
+        let animNeedsRecompose = false;
+        for (const z of stateRef.current.zits) {
+          if (z.cleared && z.healAnim > 0) {
+            z.healAnim = Math.max(0, z.healAnim - dt * 2.4);
+            animNeedsRecompose = true;
+          }
+        }
+
+        if (stateRef.current.rinseAnimating) {
+          stateRef.current.rinseAlpha = Math.max(0, stateRef.current.rinseAlpha - dt * 1.15);
+          animNeedsRecompose = true;
+          if (stateRef.current.rinseAlpha <= 0) {
+            stateRef.current.rinseAnimating = false;
+          }
+        }
+
+        // Smooth fade-out of the temporary makeup guide
+        if (
+          propsRef.current.step === 'makeup' &&
+          propsRef.current.stayInLines &&
+          nowMs < stateRef.current.guideUntilMs + 120
+        ) {
+          animNeedsRecompose = true;
+        }
+
+        if (stateRef.current.dirty || animNeedsRecompose) {
+          recompose();
+        }
+
+        renderer.render(scene, camera);
+      };
+      animate();
+
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+        ro.disconnect();
+        renderer.dispose();
+        faceGeo.dispose();
+        faceMat.dispose();
+        colorMap.dispose();
+        emissiveMap.dispose();
+        roughnessMap.dispose();
+      };
+    }, [character.id, retryTick]);
+
+    useEffect(() => {
+      const refs = sceneRefs.current;
+      if (!refs) return;
+      (Object.keys(refs.accessories) as AccessoryId[]).forEach((accId) => {
+        refs.accessories[accId].visible = Boolean(activeAccessories[accId]);
+      });
+    }, [activeAccessories]);
+
+    useEffect(() => {
+      if (step === 'makeup' && maskPhase === 'done' && stateRef.current.rinseAlpha > 0) {
+        stateRef.current.rinseAnimating = false;
+        stateRef.current.rinseAlpha = 0;
+        stateRef.current.dirty = true;
+      }
+    }, [step, maskPhase]);
+
+    // Show whisper-soft dotted guide briefly (1.4s) when switching tools; refresh live on strength changes!
+    useEffect(() => {
+      if (step === 'makeup' && stayInLines && !spinMode && !readOnly) {
+        stateRef.current.guideUntilMs = performance.now() + 1400;
+      } else {
+        stateRef.current.guideUntilMs = 0;
+      }
+      stateRef.current.dirty = true;
+    }, [step, activeMakeupTool, stayInLines, spinMode, readOnly]);
+
+    useEffect(() => {
+      stateRef.current.dirty = true;
+    }, [zoneIntensity]);
+
+    const getFaceUV = (clientX: number, clientY: number): { u: number; v: number } | null => {
+      const refs = sceneRefs.current;
+      const container = containerRef.current;
+      if (!refs || !container) return null;
+      const rect = container.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(ndc, refs.camera);
+      const hits = raycaster.intersectObject(refs.faceMesh, false);
+      if (!hits.length || !hits[0].uv) return null;
+      return { u: hits[0].uv.x, v: 1 - hits[0].uv.y };
+    };
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      soundEngine.init();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const p = propsRef.current;
+      const isRightClick = e.button === 2;
+      const shouldSpin = p.spinMode || isRightClick || p.readOnly;
+
+      stateRef.current.isDragging = true;
+      stateRef.current.isSpinDrag = shouldSpin;
+      stateRef.current.lastPointer = { x: e.clientX, y: e.clientY };
+
+      if (shouldSpin) {
+        p.onSpinUsed();
+        return;
+      }
+
+      const uv = getFaceUV(e.clientX, e.clientY);
+      if (uv) {
+        stateRef.current.lastUV = uv;
+        applyAtUV(uv.u, uv.v, true, e.clientX, e.clientY);
+      }
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect && e.pointerType === 'mouse') {
+        setCursorPos({
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+          visible: true,
+        });
+      }
+
+      if (!stateRef.current.isDragging) return;
+
+      if (stateRef.current.isSpinDrag) {
+        const dx = e.clientX - stateRef.current.lastPointer.x;
+        const dy = e.clientY - stateRef.current.lastPointer.y;
+        stateRef.current.lastPointer = { x: e.clientX, y: e.clientY };
+        stateRef.current.targetYaw = Math.max(
+          -0.9,
+          Math.min(0.9, stateRef.current.targetYaw + dx * 0.0085)
+        );
+        stateRef.current.targetPitch = Math.max(
+          -0.46,
+          Math.min(0.46, stateRef.current.targetPitch + dy * 0.007)
+        );
+        return;
+      }
+
+      const uv = getFaceUV(e.clientX, e.clientY);
+      if (!uv) {
+        stateRef.current.lastUV = null;
+        return;
+      }
+
+      const prev = stateRef.current.lastUV;
+      if (prev) {
+        const dist = Math.hypot(uv.u - prev.u, uv.v - prev.v);
+        const steps = Math.min(18, Math.max(1, Math.ceil(dist / 0.01)));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          applyAtUV(
+            prev.u + (uv.u - prev.u) * t,
+            prev.v + (uv.v - prev.v) * t,
+            false,
+            e.clientX,
+            e.clientY
+          );
+        }
+      } else {
+        applyAtUV(uv.u, uv.v, false, e.clientX, e.clientY);
+      }
+      stateRef.current.lastUV = uv;
+    };
+
+    const handlePointerUp = () => {
+      stateRef.current.isDragging = false;
+      stateRef.current.isSpinDrag = false;
+      stateRef.current.lastUV = null;
+    };
+
+    const cursorEmoji = spinMode || readOnly
+      ? '🔄'
+      : step === 'clean'
+        ? '🫧'
+        : step === 'zits'
+          ? '🪄'
+          : step === 'mask'
+            ? '🖌️'
+            : activeMakeupTool === 'stamp'
+              ? '💎'
+              : activeMakeupTool === 'eraser'
+                ? '🧼'
+                : '✨';
+
+    return (
+      <div
+        className={`face-stage-shell ${spinMode || readOnly ? 'mode-spin' : 'mode-paint'}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
+          handlePointerUp();
+          setCursorPos((c) => ({ ...c, visible: false }));
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <div ref={containerRef} className="face-stage-canvas" />
+
+        {loadingPortrait && (
+          <div className="stage-loading">
+            <div className="stage-spinner">🍭</div>
+            <span>Sprinkling magic dust...</span>
+          </div>
+        )}
+
+        {portraitError && !loadingPortrait && (
+          <div className="stage-loading" style={{ padding: 24, textAlign: 'center' }}>
+            <div style={{ fontSize: '2.4rem' }}>🥺</div>
+            <span>{portraitError}</span>
+            <button
+              type="button"
+              className="candy-btn btn-sm"
+              style={{ marginTop: 10 }}
+              onClick={() => setRetryTick((n) => n + 1)}
+            >
+              🔄 Retry Portrait
+            </button>
+          </div>
+        )}
+
+        <div className="particle-layer" aria-hidden="true">
+          {particles.map((pt) => (
+            <span
+              key={pt.id}
+              className="sparkle-pop"
+              style={{ left: pt.x, top: pt.y }}
+            >
+              {pt.emoji}
+            </span>
+          ))}
+        </div>
+
+        {cursorPos.visible && !readOnly && (
+          <div
+            className="brush-cursor"
+            style={{
+              left: cursorPos.x,
+              top: cursorPos.y,
+              width: spinMode ? 44 : Math.max(26, brushSize * 0.85),
+              height: spinMode ? 44 : Math.max(26, brushSize * 0.85),
+              borderColor: step === 'makeup' ? selectedColor : '#ffffff',
+            }}
+          >
+            <span>{cursorEmoji}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+
+FaceStage3D.displayName = 'FaceStage3D';

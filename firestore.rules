@@ -1,0 +1,303 @@
+rules_version = '2';
+
+// =============================================================================
+// Sugar Glow Salon — Prototype Firestore Security Rules Snippet
+// =============================================================================
+//
+// IMPORTANT — SHARED FIREBASE PROJECT (`play-place-78df8`):
+//   This Firebase project is Standard edition and shared with two other apps
+//   (`play-place` and `pilot-trainer`).
+//
+//   DO NOT deploy this file directly and overwrite the existing rules!
+//   Instead, manually copy ONLY the helper functions and the two
+//   `match /sugar_glow_rooms/...` blocks below into the existing ruleset in
+//   the Firebase Console (or merge them into the canonical rules file), keeping
+//   all rules for `play-place` and `pilot-trainer` intact.
+//
+//   The trailing `match /{document=**} { allow read, write: if false; }` block
+//   below is included so this file is safe and complete as a standalone
+//   reference, and enforces default-deny for everything else.
+//
+// ACCESS MODEL NOTE:
+//   Players are kids joining by room code (e.g., `CAKE42`) without mandatory
+//   user accounts, so `request.auth` is intentionally NOT required on these
+//   two room-scoped paths. As a trade-off, anyone who knows an active room
+//   code can read that room's player list and update the room/player docs
+//   within the strict schema and transition bounds below.
+//   To harden further before broad public launch, consider enabling Firebase
+//   Anonymous Auth and locking player updates to `request.auth.uid == playerId`
+//   and host-only room updates to `request.auth.uid == resource.data.hostId`.
+//
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// Collection: sugar_glow_rooms
+// Document ID: {roomCode} — matches ^[A-Z]{4,6}[0-9]{2}$ (e.g. CAKE42)
+// Fields:
+//   - code: string (required, immutable, must equal roomCode)
+//   - hostId: string (required, immutable, 4..64 chars, [A-Za-z0-9_-])
+//   - characterId: string (required, 2..32 chars, [A-Za-z0-9_-])
+//   - status: string (required, enum: 'lobby'|'countdown'|'racing'|'finished';
+//             must start as 'lobby' on create; validated transitions on update)
+//   - createdAt: timestamp or non-negative int (required, immutable)
+//   - startedAt: null, timestamp, or non-negative int (optional)
+//   - countdownEndsAt: null, timestamp, or non-negative int (optional)
+//   - expiresAt: timestamp or non-negative int (optional)
+//
+// Subcollection: sugar_glow_rooms/{roomCode}/players
+// Document ID: {playerId} — 4..64 chars, [A-Za-z0-9_-]
+// Note: No PII is stored here (only short display name, avatar, game state).
+// Fields:
+//   - id: string (required, immutable, must equal playerId, 4..64 chars)
+//   - name: string (required, 1..20 chars)
+//   - avatar: string (required, 1..12 chars)
+//   - isHost: bool (required, immutable; on create must match playerId == room.hostId)
+//   - isBot: bool (optional, immutable)
+//   - step: string (required, enum: 'clean'|'zits'|'mask'|'makeup'|'done')
+//   - progress: number (required, 0..100)
+//   - finished: bool (required)
+//   - finishTimeMs: null or number (optional, 0..86400000)
+//   - qualityScore: null or number (optional, 0..100)
+//   - speedBonus: null or number (optional, 0..50)
+//   - totalScore: null or number (optional, 0..150)
+//   - snapshot: null or string (optional, <= 65000 bytes ASCII base64 image data URL)
+//   - updatedAt: timestamp or non-negative int (required)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidRoomCode(roomCode) {
+      return roomCode is string &&
+             roomCode.matches('^[A-Z]{4,6}[0-9]{2}$');
+    }
+
+    function isValidPlayerId(playerId) {
+      return playerId is string &&
+             playerId.size() >= 4 &&
+             playerId.size() <= 64 &&
+             playerId.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isTimestampOrInt(value) {
+      return value is timestamp ||
+             (value is int && value >= 0);
+    }
+
+    function isOptionalTimestampOrInt(data, field) {
+      return !(field in data) ||
+             isTimestampOrInt(data[field]);
+    }
+
+    function isOptionalNullableTimestampOrInt(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             isTimestampOrInt(data[field]);
+    }
+
+    function isNumberInRange(value, minVal, maxVal) {
+      return value is number && value >= minVal && value <= maxVal;
+    }
+
+    function isOptionalNullableNumberInRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             isNumberInRange(data[field], minVal, maxVal);
+    }
+
+    // Compact image data URL only (ASCII base64, so .size() equals byte length)
+    function isValidOptionalSnapshot(data) {
+      return !('snapshot' in data) ||
+             data.snapshot == null ||
+             (data.snapshot is string &&
+              data.snapshot.size() <= 65000 &&
+              data.snapshot.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'));
+    }
+
+    function roomExists(roomCode) {
+      return exists(/databases/$(database)/documents/sugar_glow_rooms/$(roomCode));
+    }
+
+    // Uses getAfter()/existsAfter() so creating a room + host player in a
+    // single writeBatch or transaction succeeds alongside sequential writes.
+    function roomExistsAfter(roomCode) {
+      return existsAfter(/databases/$(database)/documents/sugar_glow_rooms/$(roomCode));
+    }
+
+    function isConsistentHostFlag(roomCode, playerId, data) {
+      return data.isHost == (
+        playerId == getAfter(/databases/$(database)/documents/sugar_glow_rooms/$(roomCode)).data.hostId
+      );
+    }
+
+    function isValidRoomStatusTransition(prevStatus, nextStatus) {
+      return prevStatus == nextStatus ||
+             (prevStatus == 'lobby' && nextStatus in ['countdown', 'racing']) ||
+             (prevStatus == 'countdown' && nextStatus in ['lobby', 'racing']) ||
+             (prevStatus == 'racing' && nextStatus in ['finished', 'lobby']) ||
+             (prevStatus == 'finished' && nextStatus in ['lobby', 'countdown', 'racing']);
+    }
+
+    // -------------------------------------------------------------------------
+    // Domain Validators (enforced on BOTH create and update)
+    // -------------------------------------------------------------------------
+
+    function isValidRoom(roomCode, data) {
+      let requiredKeys = ['code', 'hostId', 'characterId', 'status', 'createdAt'];
+      let allowedKeys = [
+        'code',
+        'hostId',
+        'characterId',
+        'status',
+        'createdAt',
+        'startedAt',
+        'countdownEndsAt',
+        'expiresAt'
+      ];
+
+      return hasRequiredFields(requiredKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             data.code is string &&
+             data.code == roomCode &&
+             isValidPlayerId(data.hostId) &&
+             data.characterId is string &&
+             data.characterId.size() >= 2 &&
+             data.characterId.size() <= 32 &&
+             data.characterId.matches('^[A-Za-z0-9_-]+$') &&
+             data.status in ['lobby', 'countdown', 'racing', 'finished'] &&
+             isTimestampOrInt(data.createdAt) &&
+             isOptionalNullableTimestampOrInt(data, 'startedAt') &&
+             isOptionalNullableTimestampOrInt(data, 'countdownEndsAt') &&
+             isOptionalTimestampOrInt(data, 'expiresAt');
+    }
+
+    function isValidPlayer(playerId, data) {
+      let requiredKeys = [
+        'id',
+        'name',
+        'avatar',
+        'isHost',
+        'step',
+        'progress',
+        'finished',
+        'updatedAt'
+      ];
+      let allowedKeys = [
+        'id',
+        'name',
+        'avatar',
+        'isHost',
+        'isBot',
+        'step',
+        'progress',
+        'finished',
+        'finishTimeMs',
+        'qualityScore',
+        'speedBonus',
+        'totalScore',
+        'snapshot',
+        'updatedAt'
+      ];
+
+      return hasRequiredFields(requiredKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidPlayerId(data.id) &&
+             data.id == playerId &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 20 &&
+             data.avatar is string &&
+             data.avatar.size() >= 1 &&
+             data.avatar.size() <= 12 &&
+             data.isHost is bool &&
+             (!('isBot' in data) || data.isBot is bool) &&
+             data.step in ['clean', 'zits', 'mask', 'makeup', 'done'] &&
+             isNumberInRange(data.progress, 0, 100) &&
+             data.finished is bool &&
+             isOptionalNullableNumberInRange(data, 'finishTimeMs', 0, 86400000) &&
+             isOptionalNullableNumberInRange(data, 'qualityScore', 0, 100) &&
+             isOptionalNullableNumberInRange(data, 'speedBonus', 0, 50) &&
+             isOptionalNullableNumberInRange(data, 'totalScore', 0, 150) &&
+             isValidOptionalSnapshot(data) &&
+             isTimestampOrInt(data.updatedAt);
+    }
+
+    // -------------------------------------------------------------------------
+    // Sugar Glow Salon Collections
+    // -------------------------------------------------------------------------
+
+    match /sugar_glow_rooms/{roomCode} {
+      // Allow fetching/subscribing to a specific valid room by code only.
+      // Disallow collection-level listing to prevent scraping active rooms.
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if false;
+
+      // Room creation must start in the 'lobby' state with a valid schema.
+      allow create: if isValidRoomCode(roomCode) &&
+                       isValidRoom(roomCode, request.resource.data) &&
+                       request.resource.data.status == 'lobby';
+
+      // Protect immutable metadata and enforce valid room status transitions.
+      allow update: if isValidRoomCode(roomCode) &&
+                       isValidRoom(roomCode, request.resource.data) &&
+                       areImmutableFieldsUnchanged(['code', 'hostId', 'createdAt']) &&
+                       isValidRoomStatusTransition(resource.data.status, request.resource.data.status);
+
+      // Rooms expire via expiresAt / TTL policy rather than client deletion.
+      allow delete: if false;
+
+      match /players/{playerId} {
+        // Players inside a valid existing room can be fetched or streamed.
+        // Note: `list` intentionally omits isValidPlayerId(playerId) because
+        // playerId is unbound during collection queries.
+        allow get: if isValidRoomCode(roomCode) &&
+                      isValidPlayerId(playerId) &&
+                      roomExists(roomCode);
+        allow list: if isValidRoomCode(roomCode) &&
+                       roomExists(roomCode);
+
+        // Prevent orphaned player documents and spoofed isHost flags.
+        allow create: if isValidRoomCode(roomCode) &&
+                         isValidPlayerId(playerId) &&
+                         roomExistsAfter(roomCode) &&
+                         isValidPlayer(playerId, request.resource.data) &&
+                         isConsistentHostFlag(roomCode, playerId, request.resource.data);
+
+        // Enforce full schema validation and lock identity/role flags on update.
+        allow update: if isValidRoomCode(roomCode) &&
+                         isValidPlayerId(playerId) &&
+                         roomExists(roomCode) &&
+                         isValidPlayer(playerId, request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'isHost', 'isBot']);
+
+        allow delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Deny Everything Else
+    // -------------------------------------------------------------------------
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

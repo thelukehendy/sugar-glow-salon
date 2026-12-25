@@ -1,0 +1,579 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Character,
+  MakeoverScore,
+  PlayerSave,
+  RacePlayer,
+  RaceRoom,
+  ScreenId,
+  ShopCategory,
+  ShopItem,
+  StepId,
+} from './types';
+import { CHARACTERS, getCharacterById } from './data/characters';
+import {
+  loadSave,
+  needsCandyJobRescue,
+  persistSave,
+  resetSave,
+} from './data/economyStore';
+import { soundEngine } from './audio/soundEngine';
+import { voiceEngine } from './audio/voiceEngine';
+import { MainMenu } from './components/MainMenu';
+import { ClientSelect } from './components/ClientSelect';
+import { SalonWorkspace } from './components/SalonWorkspace';
+import { RevealScreen } from './components/RevealScreen';
+import { CandyShopModal } from './components/CandyShopModal';
+import { CandyCatchGame } from './components/CandyCatchGame';
+import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { RacePodium } from './components/RacePodium';
+import {
+  computeSpeedBonus,
+  createRaceRoom,
+  joinRaceRoom,
+  RoomSession,
+  startBotSimulation,
+  submitPlayerFinish,
+  subscribeToRoom,
+  updatePlayerProgress,
+  updateRoomCharacter,
+  updateRoomStatus,
+} from './multiplayer/roomService';
+
+const AMBIENT_BUBBLES = Array.from({ length: 14 }).map((_, i) => ({
+  id: i,
+  left: `${(i * 7.4 + 4) % 96}%`,
+  size: 16 + (i % 5) * 14,
+  duration: 12 + (i % 6) * 3,
+  delay: -(i * 2.1),
+}));
+
+export default function App() {
+  const [save, setSave] = useState<PlayerSave>(() => loadSave());
+  const [screen, setScreen] = useState<ScreenId>('menu');
+  const [activeChar, setActiveChar] = useState<Character>(CHARACTERS[0]);
+  const [lastScore, setLastScore] = useState<MakeoverScore | null>(null);
+  const [lastSnapshot, setLastSnapshot] = useState<string>('');
+  const [shopOpen, setShopOpen] = useState(false);
+  const [shopCategory, setShopCategory] = useState<ShopCategory>('cleanser');
+  const [catchGameOpen, setCatchGameOpen] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [currentTrackTitle, setCurrentTrackTitle] = useState(() => soundEngine.getCurrentTrack().title);
+
+  // Multiplayer race state
+  const [raceSession, setRaceSession] = useState<RoomSession | null>(null);
+  const [raceRoom, setRaceRoom] = useState<RaceRoom | null>(null);
+  const [racePlayers, setRacePlayers] = useState<RacePlayer[]>([]);
+  const [lobbyError, setLobbyError] = useState('');
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [raceRewardCoins, setRaceRewardCoins] = useState(0);
+  const botStopRef = useRef<(() => void) | null>(null);
+  const raceUnsubRef = useRef<(() => void) | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+  const progressThrottleRef = useRef(0);
+
+  // Sync audio preferences
+  useEffect(() => {
+    soundEngine.musicEnabled = save.settings.musicEnabled;
+    soundEngine.sfxEnabled = save.settings.sfxEnabled;
+    voiceEngine.voiceEnabled = save.settings.voiceEnabled;
+    persistSave(save);
+  }, [save]);
+
+  // First gesture starts fairytale music gently
+  useEffect(() => {
+    const wake = () => {
+      soundEngine.init();
+      window.removeEventListener('pointerdown', wake);
+    };
+    window.addEventListener('pointerdown', wake);
+    return () => window.removeEventListener('pointerdown', wake);
+  }, []);
+
+  // Cleanup multiplayer subscriptions & timers on unmount
+  useEffect(() => {
+    return () => {
+      raceUnsubRef.current?.();
+      botStopRef.current?.();
+      if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current);
+    };
+  }, []);
+
+  const updateSave = useCallback((fn: (prev: PlayerSave) => PlayerSave) => {
+    setSave((prev) => {
+      const next = fn(prev);
+      persistSave(next);
+      return next;
+    });
+  }, []);
+
+  const handleBuyItem = (item: ShopItem) => {
+    if (save.coins < item.cost) return;
+    updateSave((prev) => {
+      if (prev.coins < item.cost) return prev;
+      if (item.permanent) {
+        return {
+          ...prev,
+          coins: prev.coins - item.cost,
+          unlockedPermanent: { ...prev.unlockedPermanent, [item.id]: true },
+        };
+      }
+      return {
+        ...prev,
+        coins: prev.coins - item.cost,
+        inventory: {
+          ...prev.inventory,
+          [item.id]: (prev.inventory[item.id] ?? 0) + item.usesPerPack,
+        },
+      };
+    });
+    soundEngine.playCoinClink(3);
+    voiceEngine.react(activeChar, 'shop_buy', 1200);
+  };
+
+  const handleConsumeSupply = useCallback(
+    (itemId: string) => {
+      updateSave((prev) => {
+        const cur = prev.inventory[itemId] ?? 0;
+        if (cur <= 0) return prev;
+        return {
+          ...prev,
+          inventory: { ...prev.inventory, [itemId]: cur - 1 },
+        };
+      });
+    },
+    [updateSave]
+  );
+
+  const attachRoomSubscription = (session: RoomSession) => {
+    raceUnsubRef.current?.();
+    botStopRef.current?.();
+    raceUnsubRef.current = subscribeToRoom(session, (room, players) => {
+      setRaceRoom(room);
+      setRacePlayers(players);
+      if (room?.status === 'countdown' && room.countdownEndsAt) {
+        const secs = Math.max(0, Math.ceil((room.countdownEndsAt - Date.now()) / 1000));
+        setCountdown(secs);
+      }
+      if (room?.status === 'racing') {
+        setCountdown(null);
+        setActiveChar(getCharacterById(room.characterId));
+        setScreen((cur) => (cur === 'lobby' ? 'salon' : cur));
+      }
+    });
+  };
+
+  const leaveRace = () => {
+    raceUnsubRef.current?.();
+    botStopRef.current?.();
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    raceUnsubRef.current = null;
+    botStopRef.current = null;
+    setRaceSession(null);
+    setRaceRoom(null);
+    setRacePlayers([]);
+    setCountdown(null);
+    setLobbyError('');
+  };
+
+  const handleCreateRoom = async (charId: string, bots: boolean) => {
+    setLobbyError('');
+    const session = await createRaceRoom(save.playerName || 'Sugar Star', save.playerAvatar, charId, bots);
+    setRaceSession(session);
+    attachRoomSubscription(session);
+  };
+
+  const handleJoinRoom = async (code: string) => {
+    setLobbyError('');
+    const res = await joinRaceRoom(code, save.playerName || 'Candy Stylist', save.playerAvatar);
+    if ('error' in res) {
+      setLobbyError(res.error);
+      return;
+    }
+    setRaceSession(res);
+    attachRoomSubscription(res);
+  };
+
+  const handleStartRace = async () => {
+    if (!raceSession) return;
+    const endsAt = Date.now() + 3100;
+    await updateRoomStatus(raceSession, 'countdown', { countdownEndsAt: endsAt });
+    setCountdown(3);
+    soundEngine.playCountdownBeep(false);
+
+    let left = 3;
+    if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current);
+    countdownTimerRef.current = window.setInterval(async () => {
+      left -= 1;
+      setCountdown(left);
+      soundEngine.playCountdownBeep(left <= 0);
+      if (left <= 0) {
+        if (countdownTimerRef.current !== null) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
+        await updateRoomStatus(raceSession, 'racing', {
+          startedAt: Date.now(),
+          countdownEndsAt: null,
+        });
+        if (raceSession.mode === 'bots') {
+          botStopRef.current = startBotSimulation(raceSession);
+        }
+      }
+    }, 1000);
+  };
+
+  const handleRaceProgress = useCallback(
+    (step: StepId, progress: number) => {
+      if (!raceSession || !raceRoom || raceRoom.status !== 'racing') return;
+      const now = Date.now();
+      if (now - progressThrottleRef.current < 900) return;
+      progressThrottleRef.current = now;
+      updatePlayerProgress(raceSession, raceSession.playerId, step, progress);
+    },
+    [raceSession, raceRoom]
+  );
+
+  const handleFinishMakeover = async (
+    score: MakeoverScore,
+    fullSnap: string,
+    thumbSnap: string
+  ) => {
+    setLastScore(score);
+    setLastSnapshot(fullSnap);
+
+    // Update save coins, stars & best score
+    updateSave((prev) => {
+      const prevBest = prev.bestScores[activeChar.id];
+      const nextBest =
+        !prevBest || score.qualityScore >= prevBest.score
+          ? { stars: score.overallStars, score: score.qualityScore }
+          : prevBest;
+      return {
+        ...prev,
+        coins: prev.coins + score.totalCoins,
+        totalStars: prev.totalStars + score.overallStars,
+        completedCount: prev.completedCount + 1,
+        bestScores: { ...prev.bestScores, [activeChar.id]: nextBest },
+      };
+    });
+
+    if (raceSession && raceRoom && raceRoom.status === 'racing') {
+      const elapsedMs = Math.max(1000, Date.now() - (raceRoom.startedAt || Date.now()));
+      const speedBonus = computeSpeedBonus(elapsedMs);
+      const totalScore = Math.min(150, score.qualityScore + speedBonus);
+
+      await submitPlayerFinish(raceSession, raceSession.playerId, {
+        finishTimeMs: elapsedMs,
+        qualityScore: score.qualityScore,
+        speedBonus,
+        totalScore,
+        snapshot: thumbSnap || null,
+      });
+
+      // Award podium bonus based on rank (require quality >= 30 for full 1st-place trophy bonus!)
+      const othersBeaten = racePlayers.filter(
+        (p) => p.id !== raceSession.playerId && (!p.finished || (p.totalScore ?? 0) < totalScore)
+      ).length;
+      const placeBonus =
+        score.qualityScore < 30
+          ? 20
+          : othersBeaten >= 2
+            ? 60
+            : othersBeaten === 1
+              ? 40
+              : 25;
+      setRaceRewardCoins(placeBonus);
+      updateSave((prev) => ({ ...prev, coins: prev.coins + placeBonus }));
+      setScreen('podium');
+      return;
+    }
+
+    setScreen('reveal');
+  };
+
+  const toggleSetting = (key: 'musicEnabled' | 'sfxEnabled' | 'voiceEnabled') => {
+    soundEngine.init();
+    const nextVal = !save.settings[key];
+    if (key === 'musicEnabled') soundEngine.setMusicEnabled(nextVal);
+    if (key === 'sfxEnabled') soundEngine.setSfxEnabled(nextVal);
+    if (key === 'voiceEnabled') {
+      voiceEngine.voiceEnabled = nextVal;
+      if (!nextVal) voiceEngine.stop();
+    }
+    updateSave((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, [key]: nextVal },
+    }));
+    soundEngine.playPop(nextVal ? 1.15 : 0.8);
+  };
+
+  const openShop = (cat: ShopCategory = 'cleanser') => {
+    setShopCategory(cat);
+    setShopOpen(true);
+  };
+
+  return (
+    <div className="app-root">
+      <div
+        className="candyland-backdrop"
+        style={{ backgroundImage: "url('./images/candyland-bg.jpg')" }}
+      />
+
+      <div className="ambient-bubbles" aria-hidden="true">
+        {AMBIENT_BUBBLES.map((b) => (
+          <div
+            key={b.id}
+            className="bubble-dot"
+            style={{
+              left: b.left,
+              width: b.size,
+              height: b.size,
+              animationDuration: `${b.duration}s`,
+              animationDelay: `${b.delay}s`,
+            }}
+          />
+        ))}
+      </div>
+
+      {/* Persistent Candy Top HUD */}
+      <header className="top-hud">
+        <div className="hud-group">
+          <button
+            className="hud-pill coin-pill"
+            onMouseEnter={() => soundEngine.playHover()}
+            onClick={() => {
+              soundEngine.playPop(1.08);
+              openShop('cleanser');
+            }}
+            title="Open Candy Supply Shop"
+          >
+            <span>🍬</span>
+            <span>{save.coins}</span>
+          </button>
+          <div className="hud-pill">
+            <span>⭐</span>
+            <span>{save.totalStars}</span>
+          </div>
+          {needsCandyJobRescue(save) && (
+            <button
+              className="candy-btn btn-sky btn-sm"
+              onClick={() => {
+                soundEngine.playPop(1.1);
+                setCatchGameOpen(true);
+              }}
+            >
+              🍭 Earn Free Coins!
+            </button>
+          )}
+        </div>
+
+        <div className="hud-group">
+          <button
+            className={`icon-btn ${save.settings.musicEnabled ? '' : 'muted'}`}
+            onClick={() => toggleSetting('musicEnabled')}
+            title="Toggle Fairytale Music"
+          >
+            {save.settings.musicEnabled ? '🎵' : '🔇'}
+          </button>
+          <button
+            className={`icon-btn ${save.settings.sfxEnabled ? '' : 'muted'}`}
+            onClick={() => toggleSetting('sfxEnabled')}
+            title="Toggle Pop Sounds"
+          >
+            {save.settings.sfxEnabled ? '🔔' : '🔕'}
+          </button>
+          <button
+            className={`icon-btn ${save.settings.voiceEnabled ? '' : 'muted'}`}
+            onClick={() => toggleSetting('voiceEnabled')}
+            title="Toggle Kid Voices"
+          >
+            {save.settings.voiceEnabled ? '🗣️' : '🤫'}
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => {
+              soundEngine.playPop(0.95);
+              setShowResetConfirm(true);
+            }}
+            title="Reset Save Progress"
+          >
+            ⚙️
+          </button>
+        </div>
+      </header>
+
+      {/* Active Screen */}
+      {screen === 'menu' && (
+        <MainMenu
+          onPlay={() => setScreen('clients')}
+          onMultiplayer={() => setScreen('lobby')}
+          onOpenShop={() => openShop('cleanser')}
+        />
+      )}
+
+      {screen === 'clients' && (
+        <ClientSelect
+          save={save}
+          onSelect={(char) => {
+            leaveRace();
+            setActiveChar(char);
+            setScreen('salon');
+          }}
+          onBack={() => setScreen('menu')}
+        />
+      )}
+
+      {screen === 'salon' && (
+        <SalonWorkspace
+          character={activeChar}
+          save={save}
+          raceRoom={raceRoom}
+          racePlayers={racePlayers}
+          raceStartMs={raceRoom?.startedAt}
+          onRaceProgress={raceRoom ? handleRaceProgress : undefined}
+          onConsumeSupply={handleConsumeSupply}
+          onBuyQuick={handleBuyItem}
+          onOpenShop={openShop}
+          onFinishMakeover={handleFinishMakeover}
+          onBack={() => {
+            if (raceSession) {
+              leaveRace();
+              setScreen('lobby');
+            } else {
+              setScreen('clients');
+            }
+          }}
+        />
+      )}
+
+      {screen === 'reveal' && lastScore && (
+        <RevealScreen
+          character={activeChar}
+          score={lastScore}
+          snapshotDataUrl={lastSnapshot}
+          onNextClient={() => setScreen('clients')}
+          onOpenShop={() => openShop('accessory')}
+          onMenu={() => setScreen('menu')}
+        />
+      )}
+
+      {screen === 'lobby' && (
+        <MultiplayerLobby
+          playerName={save.playerName}
+          playerAvatar={save.playerAvatar}
+          session={raceSession}
+          room={raceRoom}
+          players={racePlayers}
+          errorMsg={lobbyError}
+          countdown={countdown}
+          onUpdateProfile={(playerName, playerAvatar) =>
+            updateSave((prev) => ({ ...prev, playerName, playerAvatar }))
+          }
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onPickCharacter={(charId) => {
+            if (raceSession) updateRoomCharacter(raceSession, charId);
+          }}
+          onStartRace={handleStartRace}
+          onBack={() => {
+            leaveRace();
+            setScreen('menu');
+          }}
+        />
+      )}
+
+      {screen === 'podium' && raceSession && (
+        <RacePodium
+          players={racePlayers}
+          myPlayerId={raceSession.playerId}
+          rewardCoins={raceRewardCoins}
+          onRaceAgain={() => {
+            leaveRace();
+            setScreen('lobby');
+          }}
+          onMenu={() => {
+            leaveRace();
+            setScreen('menu');
+          }}
+        />
+      )}
+
+      {/* Modals */}
+      {shopOpen && (
+        <CandyShopModal
+          save={save}
+          initialCategory={shopCategory}
+          onBuy={handleBuyItem}
+          onOpenCatchGame={() => {
+            setShopOpen(false);
+            setCatchGameOpen(true);
+          }}
+          onClose={() => setShopOpen(false)}
+        />
+      )}
+
+      {catchGameOpen && (
+        <CandyCatchGame
+          onEarnCoins={(coins) =>
+            updateSave((prev) => ({ ...prev, coins: prev.coins + coins }))
+          }
+          onClose={() => setCatchGameOpen(false)}
+        />
+      )}
+
+      {showResetConfirm && (
+        <div className="modal-backdrop" onClick={() => setShowResetConfirm(false)}>
+          <div
+            className="modal-card"
+            style={{ maxWidth: 380, padding: 20, textAlign: 'center', gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.4rem' }}>
+              ⚙️ Salon Settings
+            </h3>
+            <div style={{ fontSize: '0.88rem', color: '#7c4d84', fontWeight: 700 }}>
+              Now Playing: 🎵 {currentTrackTitle}
+            </div>
+            <button
+              className="candy-btn btn-sky btn-sm"
+              onClick={() => {
+                const next = soundEngine.nextTrack(true);
+                setCurrentTrackTitle(next.title);
+              }}
+            >
+              ⏭️ Next Song
+            </button>
+            <div style={{ fontSize: '0.72rem', color: '#8f5d96', lineHeight: 1.35 }}>
+              Music: &ldquo;Carefree&rdquo; &amp; &ldquo;Whimsy Groove&rdquo; by Kevin MacLeod
+              (incompetech.com), CC BY 4.0
+            </div>
+            <div style={{ fontSize: '0.88rem', color: '#7c4d84', fontWeight: 700 }}>
+              Makeovers completed: {save.completedCount} • Starting coins: 200
+            </div>
+            <button
+              className="candy-btn btn-sm"
+              onClick={() => {
+                const fresh = resetSave();
+                setSave(fresh);
+                setShowResetConfirm(false);
+                soundEngine.playPop(0.9);
+              }}
+            >
+              Reset Coins &amp; Progress
+            </button>
+            <button
+              className="candy-btn btn-soft btn-sm"
+              onClick={() => setShowResetConfirm(false)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
