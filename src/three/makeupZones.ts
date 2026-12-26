@@ -3,6 +3,7 @@ import { MakeupToolId } from '../types';
 
 export type ZoneKey =
   | 'faceSkin'
+  | 'artCanvas'
   | 'eyeshadow'
   | 'eyeliner'
   | 'lips'
@@ -318,7 +319,14 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   const highlighter = blurCopy(hlRaw, size, 14 * scale);
   clipByMask(highlighter, faceSkin);
 
-  return { faceSkin, eyeshadow, eyeliner, lips, blush, highlighter };
+  // 7. FULL ART CANVAS (gems, stamps & glitter anywhere — hair, neck, shirt, background — eyes stay clear!)
+  const artCanvas = makeMaskCanvas(size);
+  const aCtx = artCanvas.getContext('2d')!;
+  aCtx.fillStyle = '#fff';
+  aCtx.fillRect(0, 0, size, size);
+  punchPolys(artCanvas, [fp.leftEye, fp.rightEye], size, 1.5 * scale);
+
+  return { faceSkin, artCanvas, eyeshadow, eyeliner, lips, blush, highlighter };
 }
 
 export function getZoneForTool(

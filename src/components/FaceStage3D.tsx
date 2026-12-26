@@ -714,8 +714,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         Math.min(1, 0.56 * zInt.lips)
       );
 
-      // Glitter & Stamps: crisp overlay clipped strictly inside faceSkin
-      compositeMaskedLayer(ctx, layers.layerScratch, layers.artOverlay, zones.faceSkin, 'source-over', 1.0);
+      // Glitter & Stamps: crisp overlay anywhere on canvas (hair, neck, shirt, background) except eyes!
+      compositeMaskedLayer(ctx, layers.layerScratch, layers.artOverlay, zones.artCanvas, 'source-over', 1.0);
 
       // 7. Whisper-soft temporary fairy guide (fades out cleanly after 1.4s or when painting!)
       const nowMs = performance.now();
@@ -925,7 +925,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
             p.onSupplyNeeded();
             return;
           }
-          if (isPointInsideEye(u, v, character.id) || !isPointInsideFace(u, v, character.id)) {
+          if (isPointInsideEye(u, v, character.id)) {
             return;
           }
           pushUndoSnapshot();
