@@ -588,7 +588,7 @@ body,
 }
 
 .step-pill.done {
-  background: linear-gradient(180deg, #a7f3d0 0%, #34d399 100%);
+  background: linear-gradient(180deg, #6ee7b7 0%, #10b981 100%);
   color: #064e3b;
 }
 
@@ -1440,7 +1440,7 @@ body,
     display: inline;
   }
   .sticky-finish-btn {
-    position: static;
+    position: relative;
     margin-top: 6px;
     padding: 11px 18px;
     font-size: 1.05rem;

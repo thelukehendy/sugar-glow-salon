@@ -67,18 +67,133 @@ function traceSmoothOpenLine(
   ctx.lineTo(last[0] * size, last[1] * size);
 }
 
-function blurCopy(src: HTMLCanvasElement, size: number, blurPx: number): HTMLCanvasElement {
-  if (blurPx <= 0) return src;
-  const out = makeMaskCanvas(size);
-  const ctx = out.getContext('2d');
-  if (!ctx) return src;
-  try {
-    ctx.filter = `blur(${blurPx}px)`;
-    ctx.drawImage(src, 0, 0);
-    ctx.filter = 'none';
-  } catch {
-    ctx.drawImage(src, 0, 0);
+/**
+ * Computes optimal box-blur radii for a 3-pass separable box blur approximating
+ * a true Gaussian kernel of standard deviation `sigma`.
+ */
+function boxesForGauss(sigma: number, n = 3): number[] {
+  const wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
+  let wl = Math.floor(wIdeal);
+  if (wl % 2 === 0) wl -= 1;
+  wl = Math.max(1, wl);
+  const wu = wl + 2;
+  const mIdeal =
+    (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+  const m = Math.round(mIdeal);
+  const radii: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const w = i < m ? wl : wu;
+    radii.push(Math.max(0, Math.floor((w - 1) / 2)));
   }
+  return radii;
+}
+
+function boxBlurH(
+  src: Uint8Array,
+  dst: Uint8Array,
+  w: number,
+  h: number,
+  r: number
+): void {
+  if (r <= 0) {
+    dst.set(src);
+    return;
+  }
+  const inv = 1 / (r + r + 1);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let acc = 0;
+    // Out-of-bounds pixels are treated as 0 alpha so blurred edges fade smoothly to transparent
+    for (let x = 0; x <= r && x < w; x++) {
+      acc += src[row + x];
+    }
+    for (let x = 0; x < w; x++) {
+      const addIdx = x + r + 1;
+      const remIdx = x - r;
+      dst[row + x] = Math.round(acc * inv);
+      if (addIdx < w) acc += src[row + addIdx];
+      if (remIdx >= 0) acc -= src[row + remIdx];
+    }
+  }
+}
+
+function boxBlurV(
+  src: Uint8Array,
+  dst: Uint8Array,
+  w: number,
+  h: number,
+  r: number
+): void {
+  if (r <= 0) {
+    dst.set(src);
+    return;
+  }
+  const inv = 1 / (r + r + 1);
+  for (let x = 0; x < w; x++) {
+    let acc = 0;
+    for (let y = 0; y <= r && y < h; y++) {
+      acc += src[y * w + x];
+    }
+    for (let y = 0; y < h; y++) {
+      const addY = y + r + 1;
+      const remY = y - r;
+      dst[y * w + x] = Math.round(acc * inv);
+      if (addY < h) acc += src[addY * w + x];
+      if (remY >= 0) acc -= src[remY * w + x];
+    }
+  }
+}
+
+/**
+ * Pure-JS 3-pass separable Gaussian alpha blur.
+ * Works identically on iOS Safari / iPadOS WebKit (which silently ignores ctx.filter),
+ * Android, Chrome, Edge, and Firefox!
+ */
+function blurCopy(src: HTMLCanvasElement, size: number, blurPx: number): HTMLCanvasElement {
+  if (blurPx <= 0.1) return src;
+  const workSize = blurPx <= 2.5 ? size : blurPx >= 16 ? 256 : 512;
+  const work = makeMaskCanvas(workSize);
+  const wCtx = work.getContext('2d', { willReadFrequently: true });
+  if (!wCtx) return src;
+
+  wCtx.imageSmoothingEnabled = true;
+  wCtx.imageSmoothingQuality = 'high';
+  wCtx.drawImage(src, 0, 0, workSize, workSize);
+
+  const img = wCtx.getImageData(0, 0, workSize, workSize);
+  const data = img.data;
+  const len = workSize * workSize;
+  let aBuf = new Uint8Array(len);
+  let bBuf = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    aBuf[i] = data[i * 4 + 3];
+  }
+
+  const sigmaWork = Math.max(0.4, blurPx * (workSize / size));
+  const radii = boxesForGauss(sigmaWork, 3);
+  for (const r of radii) {
+    if (r <= 0) continue;
+    boxBlurH(aBuf, bBuf, workSize, workSize, r);
+    boxBlurV(bBuf, aBuf, workSize, workSize, r);
+  }
+
+  for (let i = 0; i < len; i++) {
+    const p = i * 4;
+    const a = aBuf[i];
+    data[p] = 255;
+    data[p + 1] = 255;
+    data[p + 2] = 255;
+    data[p + 3] = a;
+  }
+  wCtx.putImageData(img, 0, 0);
+
+  if (workSize === size) return work;
+  const out = makeMaskCanvas(size);
+  const oCtx = out.getContext('2d');
+  if (!oCtx) return src;
+  oCtx.imageSmoothingEnabled = true;
+  oCtx.imageSmoothingQuality = 'high';
+  oCtx.drawImage(work, 0, 0, size, size);
   return out;
 }
 
@@ -184,7 +299,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   bCtx.fill();
   traceSmoothClosedPoly(bCtx, fp.rightCheek, size);
   bCtx.fill();
-  const blush = blurCopy(blushRaw, size, 24 * scale);
+  const blush = blurCopy(blushRaw, size, 26 * scale);
   clipByMask(blush, faceSkin);
 
   // 6. HIGHLIGHTER (delicate cheekbone gleam + slim nose bridge/tip, zero brow blobs!)
@@ -200,7 +315,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
     traceSmoothClosedPoly(hCtx, poly, size);
     hCtx.fill();
   }
-  const highlighter = blurCopy(hlRaw, size, 12 * scale);
+  const highlighter = blurCopy(hlRaw, size, 14 * scale);
   clipByMask(highlighter, faceSkin);
 
   return { faceSkin, eyeshadow, eyeliner, lips, blush, highlighter };

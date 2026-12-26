@@ -126,6 +126,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
     },
     ref
   ) => {
+    const shellRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [loadingPortrait, setLoadingPortrait] = useState(true);
     const [portraitError, setPortraitError] = useState<string | null>(null);
@@ -252,7 +253,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       pinchStartDist: 0,
       pinchStartZoom: 1,
       pinchLastMid: null as { x: number; y: number } | null,
-      activePointers: new Map<number, { x: number; y: number }>(),
+      activePointers: new Map<number, { x: number; y: number; ts: number }>(),
+      lastNativeTouchAt: 0,
       dirty: false,
       isDragging: false,
       isSpinDrag: false,
@@ -613,7 +615,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.highlightPaint,
         hlZone,
         'screen',
-        Math.min(1, 0.82 * zInt.highlighter)
+        Math.min(1, 0.68 * zInt.highlighter)
       );
       compositeMaskedLayer(
         ctx,
@@ -621,7 +623,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.highlightPaint,
         hlZone,
         'source-over',
-        Math.min(1, 0.34 * zInt.highlighter)
+        Math.min(1, 0.20 * zInt.highlighter)
       );
 
       // Lips: vivid glossy tint keeping lip creases & smile lines
@@ -705,11 +707,12 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
         const ctx = layers.dirt.getContext('2d');
         if (!ctx) return;
-        const r = p.brushSize * 1.45 * p.cleanserPower;
+        const r = Math.max(76, p.brushSize * 2.15 * p.cleanserPower);
         ctx.save();
         ctx.globalCompositeOperation = 'destination-out';
-        const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
         g.addColorStop(0, 'rgba(0,0,0,1)');
+        g.addColorStop(0.58, 'rgba(0,0,0,1)');
         g.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
@@ -725,10 +728,14 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         if (now - stateRef.current.lastMetricScanAt > 140 || isClickStart) {
           stateRef.current.lastMetricScanAt = now;
           const remaining = measureAlphaSum(layers.dirt, layers.sample);
-          const pct = Math.min(
+          let pct = Math.min(
             100,
-            Math.max(0, Math.round((1 - remaining / Math.max(1, stateRef.current.totalInitialDirt)) * 112))
+            Math.max(0, Math.round((1 - remaining / Math.max(1, stateRef.current.totalInitialDirt)) * 118))
           );
+          if (pct >= 94) {
+            ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+            pct = 100;
+          }
           if (pct > stateRef.current.cleanPct) {
             stateRef.current.cleanPct = pct;
             p.onCleanProgress(pct);
@@ -738,7 +745,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       }
 
       if (p.step === 'zits') {
-        const hitRadius = (36 * p.zitToolPower) / TEX_SIZE;
+        const hitRadius = (52 * p.zitToolPower) / TEX_SIZE;
         let clearedAny = false;
         for (const z of stateRef.current.zits) {
           if (z.cleared) continue;
@@ -781,7 +788,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         const ctx = layers.maskPaint.getContext('2d');
         if (!ctx) return;
         // Uniform smooth creamy coat — solid inner core eliminates zebra/scanline striping!
-        const r = p.brushSize * 1.6;
+        const r = Math.max(66, p.brushSize * 1.85);
         const solidColor = p.activeMaskColor.replace(/rgba?\(([^)]+),\s*[\d.]+\)/, 'rgb($1)');
         ctx.save();
         ctx.globalAlpha = 1.0;
@@ -1520,13 +1527,200 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       return { u: hits[0].uv.x, v: 1 - hits[0].uv.y };
     };
 
-    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      soundEngine.init();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const st = stateRef.current;
-      st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const interpolatePaintTo = (clientX: number, clientY: number) => {
+      const uv = getFaceUV(clientX, clientY);
+      if (!uv) {
+        stateRef.current.lastUV = null;
+        return;
+      }
+      const prev = stateRef.current.lastUV;
+      if (prev) {
+        const dist = Math.hypot(uv.u - prev.u, uv.v - prev.v);
+        const steps = Math.min(32, Math.max(1, Math.ceil(dist / 0.007)));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          applyAtUV(
+            prev.u + (uv.u - prev.u) * t,
+            prev.v + (uv.v - prev.v) * t,
+            false,
+            clientX,
+            clientY
+          );
+        }
+      } else {
+        applyAtUV(uv.u, uv.v, false, clientX, clientY);
+      }
+      stateRef.current.lastUV = uv;
+    };
 
-      // Two-finger pinch-to-zoom & pan on phones/tablets
+    // Native non-passive touch listeners for rock-solid iOS Safari single-finger wipe/paint vs 2-finger pinch!
+    useEffect(() => {
+      const el = shellRef.current;
+      if (!el) return;
+
+      const isInteractiveTarget = (target: EventTarget | null) =>
+        target instanceof Element && Boolean(target.closest('button'));
+
+      const startSingleTouch = (touch: Touch) => {
+        const st = stateRef.current;
+        const p = propsRef.current;
+        st.pinchLastMid = null;
+        if (p.readOnly) return;
+        st.isDragging = true;
+        st.isSpinDrag = p.panMode;
+        st.lastPointer = { x: touch.clientX, y: touch.clientY };
+        if (p.panMode) return;
+        const uv = getFaceUV(touch.clientX, touch.clientY);
+        if (uv) {
+          st.lastUV = uv;
+          applyAtUV(uv.u, uv.v, true, touch.clientX, touch.clientY);
+        }
+      };
+
+      const onTouchStart = (e: TouchEvent) => {
+        if (isInteractiveTarget(e.target)) return;
+        e.preventDefault();
+        soundEngine.init();
+        const st = stateRef.current;
+        st.lastNativeTouchAt = performance.now();
+        st.activePointers.clear();
+
+        if (e.touches.length >= 2) {
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          st.pinchStartDist = Math.max(
+            10,
+            Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
+          );
+          st.pinchStartZoom = propsRef.current.zoom;
+          st.pinchLastMid = {
+            x: (t0.clientX + t1.clientX) * 0.5,
+            y: (t0.clientY + t1.clientY) * 0.5,
+          };
+          st.isDragging = false;
+          st.isSpinDrag = false;
+          st.lastUV = null;
+          return;
+        }
+
+        if (e.touches.length === 1) {
+          startSingleTouch(e.touches[0]);
+        }
+      };
+
+      const onTouchMove = (e: TouchEvent) => {
+        if (isInteractiveTarget(e.target)) return;
+        e.preventDefault();
+        const st = stateRef.current;
+        st.lastNativeTouchAt = performance.now();
+        const rect = containerRef.current?.getBoundingClientRect();
+
+        if (e.touches.length >= 2 && rect) {
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const dist = Math.max(
+            10,
+            Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
+          );
+          const mid = {
+            x: (t0.clientX + t1.clientX) * 0.5,
+            y: (t0.clientY + t1.clientY) * 0.5,
+          };
+          const nextZoom = Math.max(
+            1.0,
+            Math.min(2.6, st.pinchStartZoom * (dist / Math.max(10, st.pinchStartDist)))
+          );
+          propsRef.current.onZoomChange?.(parseFloat(nextZoom.toFixed(2)));
+          if (st.pinchLastMid) {
+            const worldPerPx =
+              2.4 / Math.max(180, Math.min(rect.width, rect.height)) / nextZoom;
+            st.targetPanX -= (mid.x - st.pinchLastMid.x) * worldPerPx;
+            st.targetPanY += (mid.y - st.pinchLastMid.y) * worldPerPx;
+          }
+          st.pinchLastMid = mid;
+          return;
+        }
+
+        if (e.touches.length === 1) {
+          const touch = e.touches[0];
+          if (!st.isDragging) {
+            // Smoothly handle 2-finger -> 1-finger transition
+            if (propsRef.current.readOnly) return;
+            st.pinchLastMid = null;
+            st.isDragging = true;
+            st.isSpinDrag = propsRef.current.panMode;
+            st.lastPointer = { x: touch.clientX, y: touch.clientY };
+            st.lastUV = null;
+          }
+          if (st.isSpinDrag && rect) {
+            const dx = touch.clientX - st.lastPointer.x;
+            const dy = touch.clientY - st.lastPointer.y;
+            st.lastPointer = { x: touch.clientX, y: touch.clientY };
+            const worldPerPx =
+              2.4 /
+              Math.max(180, Math.min(rect.width, rect.height)) /
+              Math.max(1, propsRef.current.zoom);
+            st.targetPanX -= dx * worldPerPx;
+            st.targetPanY += dy * worldPerPx;
+            return;
+          }
+          interpolatePaintTo(touch.clientX, touch.clientY);
+        }
+      };
+
+      const onTouchEnd = (e: TouchEvent) => {
+        const st = stateRef.current;
+        st.lastNativeTouchAt = performance.now();
+        if (e.touches.length === 0) {
+          st.isDragging = false;
+          st.isSpinDrag = false;
+          st.lastUV = null;
+          st.pinchLastMid = null;
+          st.activePointers.clear();
+        } else if (e.touches.length === 1) {
+          st.pinchLastMid = null;
+          st.isDragging = false;
+          st.isSpinDrag = false;
+          st.lastUV = null;
+        }
+      };
+
+      el.addEventListener('touchstart', onTouchStart, { passive: false });
+      el.addEventListener('touchmove', onTouchMove, { passive: false });
+      el.addEventListener('touchend', onTouchEnd, { passive: false });
+      el.addEventListener('touchcancel', onTouchEnd, { passive: false });
+      return () => {
+        el.removeEventListener('touchstart', onTouchStart);
+        el.removeEventListener('touchmove', onTouchMove);
+        el.removeEventListener('touchend', onTouchEnd);
+        el.removeEventListener('touchcancel', onTouchEnd);
+      };
+    }, [character.id]);
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      const st = stateRef.current;
+      const now = performance.now();
+      if (e.pointerType === 'touch' && now - st.lastNativeTouchAt < 600) {
+        return;
+      }
+
+      soundEngine.init();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures on WebKit/synthetic events
+      }
+
+      // Prune stale pointers so a missed pointerup never traps the stage in pinch mode
+      for (const [id, info] of st.activePointers.entries()) {
+        if (now - info.ts > 2500) st.activePointers.delete(id);
+      }
+      if (e.isPrimary && e.pointerType === 'mouse') {
+        st.activePointers.clear();
+      }
+      st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, ts: now });
+
+      // Two-finger pinch-to-zoom & pan on non-native pointer devices
       if (st.activePointers.size >= 2) {
         const pts = Array.from(st.activePointers.values());
         st.pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
@@ -1557,8 +1751,13 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
       const st = stateRef.current;
+      const now = performance.now();
+      if (e.pointerType === 'touch' && now - st.lastNativeTouchAt < 600) {
+        return;
+      }
+
       if (st.activePointers.has(e.pointerId)) {
-        st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, ts: now });
       }
 
       const rect = containerRef.current?.getBoundingClientRect();
@@ -1602,30 +1801,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         return;
       }
 
-      const uv = getFaceUV(e.clientX, e.clientY);
-      if (!uv) {
-        stateRef.current.lastUV = null;
-        return;
-      }
-
-      const prev = stateRef.current.lastUV;
-      if (prev) {
-        const dist = Math.hypot(uv.u - prev.u, uv.v - prev.v);
-        const steps = Math.min(18, Math.max(1, Math.ceil(dist / 0.01)));
-        for (let i = 1; i <= steps; i++) {
-          const t = i / steps;
-          applyAtUV(
-            prev.u + (uv.u - prev.u) * t,
-            prev.v + (uv.v - prev.v) * t,
-            false,
-            e.clientX,
-            e.clientY
-          );
-        }
-      } else {
-        applyAtUV(uv.u, uv.v, false, e.clientX, e.clientY);
-      }
-      stateRef.current.lastUV = uv;
+      interpolatePaintTo(e.clientX, e.clientY);
     };
 
     const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
@@ -1658,6 +1834,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
     return (
       <div
+        ref={shellRef}
         className={`face-stage-shell ${panMode || readOnly ? 'mode-spin' : 'mode-paint'}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

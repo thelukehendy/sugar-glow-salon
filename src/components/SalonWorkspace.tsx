@@ -117,7 +117,9 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     lips: 1.0,
   });
   const [selectedStyleId, setSelectedStyleId] = useState(character.favoriteStyleId);
-  const [showStyleCard, setShowStyleCard] = useState(true);
+  const [showStyleCard, setShowStyleCard] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 780 : true
+  );
   const [selectedColor, setSelectedColor] = useState('#ff85c0');
   const [selectedStamp, setSelectedStamp] = useState<StampId>('heartGem');
   const [activeAccessories, setActiveAccessories] = useState<Record<AccessoryId, boolean>>({
@@ -484,21 +486,33 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                   { id: 'cheeks', label: '🌸 Cheeks' },
                   { id: 'lips', label: '💋 Lips' },
                 ] as Array<{ id: FocusAreaId; label: string }>
-              ).map((fp) => (
-                <button
-                  key={fp.id}
-                  type="button"
-                  className={`focus-pill ${focusArea === fp.id ? 'active' : ''}`}
-                  onMouseEnter={() => soundEngine.playHover()}
-                  onClick={() => {
-                    soundEngine.playPop(1.08);
-                    setFocusArea(fp.id);
-                    if (fp.id === 'full') setPanMode(false);
-                  }}
-                >
-                  {fp.label}
-                </button>
-              ))}
+              ).map((fp) => {
+                const isPillActive =
+                  fp.id === 'full'
+                    ? focusArea === 'full' && zoom <= 1.05
+                    : focusArea === fp.id && zoom > 1.05;
+                return (
+                  <button
+                    key={fp.id}
+                    type="button"
+                    className={`focus-pill ${isPillActive ? 'active' : ''}`}
+                    onMouseEnter={() => soundEngine.playHover()}
+                    onClick={() => {
+                      soundEngine.playPop(1.08);
+                      if (fp.id === 'full') {
+                        stageRef.current?.resetView();
+                        setZoom(1.0);
+                        setPanMode(false);
+                        setFocusArea('full');
+                      } else {
+                        setFocusArea(fp.id);
+                      }
+                    }}
+                  >
+                    {fp.label}
+                  </button>
+                );
+              })}
 
               {zoom > 1.08 && (
                 <button
