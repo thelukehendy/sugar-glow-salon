@@ -1286,54 +1286,316 @@ body,
 }
 
 /* ==================== RACE HUD BANNER ==================== */
+.race-hud-wrap {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+  z-index: 16;
+}
+
 .race-hud {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 18px;
-  background: rgba(255, 252, 255, 0.92);
+  background: rgba(255, 252, 255, 0.94);
   border: 2.5px solid #ffd166;
   box-shadow: 0 5px 14px rgba(173, 55, 132, 0.16);
-  overflow: hidden;
   max-width: 100%;
+  overflow: hidden;
+}
+
+.race-stats-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-right: 8px;
+  border-right: 2px dashed #f5b9dc;
   flex-shrink: 0;
 }
 
 .race-timer {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
+  line-height: 1.05;
   color: #b02875;
   white-space: nowrap;
-  padding-right: 6px;
-  border-right: 2px dashed #f5b9dc;
+}
+
+.race-speed-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fff5a8, #ffd659);
+  color: #7a3e00;
+  font-size: 0.66rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.race-chips-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.race-chips-track::-webkit-scrollbar {
+  display: none;
 }
 
 .race-racer-chip {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 12px;
+  background: rgba(255, 240, 249, 0.85);
+  border: 1.5px solid #f7cde6;
+  min-width: 96px;
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.race-racer-chip.is-me {
+  background: #fff5fc;
+  border-color: #ff6eb8;
+}
+
+.race-rank,
+.race-av,
+.race-chip-stat {
+  flex-shrink: 0;
+}
+
+.race-chip-body {
   min-width: 0;
   flex: 1 1 0;
-  font-size: 0.76rem;
-  font-weight: 800;
-  line-height: 1.2;
+}
+
+.race-chip-name {
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .race-mini-bar {
   width: 100%;
-  max-width: 68px;
-  height: 8px;
+  min-width: 36px;
+  max-width: 62px;
+  height: 7px;
   border-radius: 999px;
   background: #f5d8ec;
   overflow: hidden;
+  margin-top: 2px;
 }
 
 .race-mini-fill {
   height: 100%;
   background: linear-gradient(90deg, #ff7ec3, #5de8c1);
   transition: width 0.3s ease;
+}
+
+.race-cheer-toggle {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: linear-gradient(180deg, #ff9bd3, #ff56a3);
+  box-shadow: 0 3px 8px rgba(255, 79, 158, 0.3);
+  font-size: 0.95rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.race-cheer-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 4px;
+  display: inline-flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(255, 252, 255, 0.96);
+  border: 2.5px solid #ff9ad5;
+  box-shadow: 0 8px 18px rgba(173, 55, 132, 0.25);
+  z-index: 30;
+  animation: bubblePop 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.cheer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cheer-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #fff0f8;
+  box-shadow: 0 3px 8px rgba(173, 55, 132, 0.16);
+  font-size: 1.2rem;
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.cheer-btn:hover {
+  transform: scale(1.16);
+}
+
+.cheer-btn:active {
+  transform: scale(0.9);
+}
+
+.lobby-player-chip {
+  position: relative;
+  padding: 8px 13px;
+}
+
+.lobby-player-chip.is-ready {
+  border-color: #34d399;
+  background: linear-gradient(180deg, #ffffff, #e6fff5);
+}
+
+.ready-dot {
+  font-size: 0.92rem;
+}
+
+.cheer-pop-bubble {
+  position: absolute;
+  top: -18px;
+  right: -6px;
+  font-size: 1.25rem;
+  background: #fff;
+  border: 2px solid #ff9ad5;
+  border-radius: 999px;
+  padding: 1px 6px;
+  box-shadow: 0 4px 10px rgba(173, 55, 132, 0.24);
+  z-index: 25;
+  pointer-events: none;
+  animation: bubblePop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.cheer-pop-bubble.race-cheer {
+  top: -10px;
+  right: 2px;
+  font-size: 0.86rem;
+  padding: 0 4px;
+}
+
+.cheer-pop-bubble.podium-cheer {
+  top: -12px;
+  right: 10px;
+  font-size: 1.45rem;
+}
+
+.lobby-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.lobby-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.2rem, 3.2vw, 1.65rem);
+  color: #b02875;
+  text-align: center;
+  flex: 1;
+}
+
+.lobby-header-spacer {
+  width: 72px;
+  flex-shrink: 0;
+}
+
+.invite-banner {
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #fff5c4, #e4fff3);
+  border: 2.5px solid #fff;
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.16);
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: #065f46;
+  text-align: center;
+}
+
+.lobby-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.lobby-join-row {
+  display: flex;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 2px dashed #f3cbe3;
+}
+
+.lobby-error-box {
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: #ffe4e6;
+  border: 2px solid #fda4af;
+  color: #be123c;
+  font-weight: 800;
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.share-btn-row {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.podium-snap-btn {
+  width: 136px;
+  height: 136px;
+  padding: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 3px solid #fff;
+  box-shadow: 0 6px 14px rgba(173, 55, 132, 0.18);
+  background: #fff0f8;
+  cursor: zoom-in;
+  transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.podium-snap-btn:hover {
+  transform: scale(1.05);
+}
+
+.podium-actions-row {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
 }
 
 /* ==================== MODALS (SHOP, REVEAL, MINI-GAME) ==================== */
@@ -1699,33 +1961,52 @@ body,
     gap: 7px;
   }
   .race-hud {
-    padding: 4px 8px;
-    gap: 6px;
+    padding: 4px 6px;
+    gap: 5px;
+  }
+  .race-stats-stack {
+    padding-right: 5px;
   }
   .race-timer {
     font-size: 0.7rem;
-    padding-right: 5px;
-    flex-shrink: 0;
+  }
+  .race-speed-pill {
+    font-size: 0.58rem;
+    padding: 1px 4px;
+  }
+  .race-chips-track {
+    gap: 4px;
   }
   .race-racer-chip {
-    font-size: 0.64rem;
-    gap: 3px;
-    overflow: hidden;
-  }
-  .race-racer-chip > span:last-child {
-    flex-shrink: 0;
-    font-size: 0.62rem;
-    padding-right: 2px;
-  }
-  .race-racer-chip > div {
     min-width: 0;
-    flex: 1 1 0;
+    flex: 1 0 74px;
+    font-size: 0.62rem;
+    padding: 2px 5px;
+    gap: 2px;
   }
-  .race-racer-chip > div > div:first-child {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .race-chip-name {
+    max-width: 38px;
+  }
+  .race-mini-bar {
+    min-width: 24px;
+  }
+  .race-cheer-toggle {
+    width: 26px;
+    height: 26px;
+    font-size: 0.8rem;
+  }
+  .lobby-card {
+    padding: 14px;
+    border-radius: 24px;
+  }
+  .lobby-header-spacer {
+    display: none;
+  }
+  .lobby-actions-grid {
+    grid-template-columns: 1fr;
+  }
+  .lobby-join-row {
+    flex-direction: column;
   }
   .reveal-grid {
     grid-template-columns: 1fr;

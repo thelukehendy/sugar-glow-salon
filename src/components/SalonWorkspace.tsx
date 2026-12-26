@@ -15,6 +15,7 @@ import {
   StepId,
 } from '../types';
 import { FaceStage3D, FaceStage3DHandle, FocusAreaId } from './FaceStage3D';
+import { computeSpeedBonus, parseAvatarCheer } from '../multiplayer/roomService';
 import { saveDraft } from '../data/creationsStore';
 import { getItemsByCategory, getShopItem } from '../data/shopItems';
 import { STAMP_META, STYLE_PROMPTS } from '../data/stylePrompts';
@@ -31,7 +32,9 @@ interface SalonWorkspaceProps {
   raceRoom?: RaceRoom | null;
   racePlayers?: RacePlayer[];
   raceStartMs?: number | null;
-  onRaceProgress?: (step: StepId, progress: number) => void;
+  myPlayerId?: string;
+  onRaceProgress?: (step: StepId, progress: number, immediate?: boolean) => void;
+  onSendCheer?: (cheer: string) => void;
   onConsumeSupply: (itemId: string) => void;
   onBuyQuick: (item: ShopItem) => void;
   onOpenShop: (cat: ShopCategory) => void;
@@ -81,7 +84,9 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   raceRoom,
   racePlayers = [],
   raceStartMs,
+  myPlayerId,
   onRaceProgress,
+  onSendCheer,
   onConsumeSupply,
   onBuyQuick,
   onOpenShop,
@@ -99,6 +104,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
 
   const [step, setStep] = useState<StepId>(initialDraft?.step ?? 'clean');
   const [showBackMenu, setShowBackMenu] = useState(false);
+  const [showCheerPicker, setShowCheerPicker] = useState(false);
+  const lastReportedStepRef = useRef<StepId>(initialDraft?.step ?? 'clean');
   const [spinMode, setSpinMode] = useState(false);
   const [zoom, setZoom] = useState(1.0);
   const [focusArea, setFocusArea] = useState<FocusAreaId>('full');
@@ -335,7 +342,9 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     const maskPart = maskPhase === 'done' ? 25 : Math.min(22, maskPct * 0.22);
     const makeupPart = Math.min(28, makeupStrokes * 2.5 + makeupToolsUsed.size * 3);
     const total = Math.min(98, Math.round(cleanPart + zitPart + maskPart + makeupPart));
-    onRaceProgress(step, total);
+    const stepChanged = lastReportedStepRef.current !== step;
+    lastReportedStepRef.current = step;
+    onRaceProgress(step, total, stepChanged);
   }, [step, cleanPct, zitsCleared, zitsTotal, maskPct, maskPhase, makeupStrokes, makeupToolsUsed, onRaceProgress]);
 
   // Trigger celebratory instant-clear ONCE if client has 0 zits when visiting Step 2
@@ -542,26 +551,102 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   return (
     <div className="salon-layout">
       {/* Live Multiplayer Race Bar */}
-      {raceRoom && (
-        <div className="race-hud">
-          <span className="race-timer">
-            ⏱️ {Math.floor(elapsedSec / 60)}:
-            {String(elapsedSec % 60).padStart(2, '0')}
-          </span>
-          {racePlayers.map((rp) => (
-            <div key={rp.id} className="race-racer-chip">
-              <span>{rp.avatar}</span>
-              <div>
-                <div>{rp.name}</div>
-                <div className="race-mini-bar">
-                  <div className="race-mini-fill" style={{ width: `${rp.progress}%` }} />
-                </div>
+      {raceRoom && (() => {
+        const liveRanked = [...racePlayers].sort((a, b) => {
+          if (a.finished !== b.finished) return a.finished ? -1 : 1;
+          if (a.finished && b.finished) return (b.totalScore ?? 0) - (a.totalScore ?? 0);
+          return b.progress - a.progress;
+        });
+        const stepIcon = (st: string) =>
+          st === 'done'
+            ? '🏆'
+            : st === 'makeup'
+              ? '💄'
+              : st === 'mask'
+                ? '🍓'
+                : st === 'zits'
+                  ? '🩹'
+                  : '🫧';
+        const rankIcon = (idx: number) =>
+          idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}`;
+        const liveBonus = computeSpeedBonus(elapsedSec * 1000);
+        return (
+          <div className="race-hud-wrap">
+            <div className="race-hud">
+              <div className="race-stats-stack">
+                <span className="race-timer">
+                  ⏱️ {Math.floor(elapsedSec / 60)}:
+                  {String(elapsedSec % 60).padStart(2, '0')}
+                </span>
+                <span className="race-speed-pill" title="Speed Bonus">
+                  ⚡ +{liveBonus}
+                </span>
               </div>
-              <span>{rp.finished ? '🏆' : `${rp.progress}%`}</span>
+              <div className="race-chips-track">
+                {liveRanked.map((rp, idx) => {
+                  const { baseAvatar, cheer } = parseAvatarCheer(rp.avatar);
+                  const isMe = rp.id === myPlayerId;
+                  return (
+                    <div
+                      key={rp.id}
+                      className={`race-racer-chip ${isMe ? 'is-me' : ''}`}
+                    >
+                      {cheer && <span className="cheer-pop-bubble race-cheer">{cheer}</span>}
+                      <span className="race-rank">{rankIcon(idx)}</span>
+                      <span className="race-av">{baseAvatar}</span>
+                      <div className="race-chip-body">
+                        <div className="race-chip-name">
+                          {isMe ? 'You' : rp.name.split(' ')[0]}
+                        </div>
+                        <div className="race-mini-bar">
+                          <div
+                            className="race-mini-fill"
+                            style={{ width: `${rp.progress}%` }}
+                          />
+                        </div>
+                      </div>
+                      <span className="race-chip-stat">
+                        {stepIcon(rp.step)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              {onSendCheer && (
+                <button
+                  type="button"
+                  className="race-cheer-toggle"
+                  aria-label="Send cheer"
+                  onClick={() => {
+                    soundEngine.playPop(1.1);
+                    setShowCheerPicker((v) => !v);
+                  }}
+                >
+                  💖
+                </button>
+              )}
             </div>
-          ))}
-        </div>
-      )}
+            {showCheerPicker && onSendCheer && (
+              <div className="race-cheer-pop">
+                {['💖', '✨', '🔥', '👏'].map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    className="cheer-btn"
+                    onClick={() => {
+                      soundEngine.playPop(1.16);
+                      onSendCheer(em);
+                      setShowCheerPicker(false);
+                    }}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Top 4-Step Candy Stepper */}
       <div className="stepper-bar">

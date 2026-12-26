@@ -40,10 +40,17 @@ import { CandyCatchGame } from './components/CandyCatchGame';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { RacePodium } from './components/RacePodium';
 import {
+  addBotsToRoom,
   computeSpeedBonus,
   createRaceRoom,
+  isValidRoomCodeFormat,
   joinRaceRoom,
+  leaveLocalRoom,
+  normalizeRoomCode,
+  resetRoomForRematch,
   RoomSession,
+  sendPlayerCheer,
+  setPlayerReady,
   startBotSimulation,
   submitPlayerFinish,
   subscribeToRoom,
@@ -85,12 +92,60 @@ export default function App() {
   const [raceRoom, setRaceRoom] = useState<RaceRoom | null>(null);
   const [racePlayers, setRacePlayers] = useState<RacePlayer[]>([]);
   const [lobbyError, setLobbyError] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [startingRace, setStartingRace] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [raceRewardCoins, setRaceRewardCoins] = useState(0);
   const botStopRef = useRef<(() => void) | null>(null);
   const raceUnsubRef = useRef<(() => void) | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const progressThrottleRef = useRef(0);
+  const lastBeepSecRef = useRef<number | null>(null);
+  const racePlayersRef = useRef<RacePlayer[]>([]);
+  racePlayersRef.current = racePlayers;
+  const raceSessionRef = useRef<RoomSession | null>(null);
+  raceSessionRef.current = raceSession;
+
+  // Detect ?race=CODE invite link on load and jump straight to Multiplayer Lobby!
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('race');
+      if (raw && isValidRoomCodeFormat(raw)) {
+        setInviteCode(normalizeRoomCode(raw));
+        setScreen('lobby');
+        params.delete('race');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+  }, []);
+
+  // Synchronized countdown ticker for BOTH host and guests (driven by room.countdownEndsAt)
+  useEffect(() => {
+    if (raceRoom?.status !== 'countdown' || !raceRoom.countdownEndsAt) {
+      if (raceRoom?.status !== 'countdown') {
+        setCountdown(null);
+        lastBeepSecRef.current = null;
+      }
+      return;
+    }
+
+    const tick = () => {
+      const secs = Math.max(0, Math.ceil((raceRoom.countdownEndsAt! - Date.now()) / 1000));
+      setCountdown(secs);
+      if (lastBeepSecRef.current !== secs) {
+        lastBeepSecRef.current = secs;
+        soundEngine.playCountdownBeep(secs <= 0);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 180);
+    return () => window.clearInterval(id);
+  }, [raceRoom?.status, raceRoom?.countdownEndsAt]);
 
   // Load persisted in-progress drafts & saved Lookbook creations from IndexedDB
   useEffect(() => {
@@ -186,23 +241,26 @@ export default function App() {
     raceUnsubRef.current = subscribeToRoom(session, (room, players) => {
       setRaceRoom(room);
       setRacePlayers(players);
-      if (room?.status === 'countdown' && room.countdownEndsAt) {
-        const secs = Math.max(0, Math.ceil((room.countdownEndsAt - Date.now()) / 1000));
-        setCountdown(secs);
-      }
       if (room?.status === 'racing') {
         setCountdown(null);
+        setStartingRace(false);
         setActiveChar(getCharacterById(room.characterId));
         setScreen((cur) => (cur === 'lobby' ? 'salon' : cur));
+      } else if (room?.status === 'lobby') {
+        setStartingRace(false);
+        setScreen((cur) => (cur === 'podium' ? 'lobby' : cur));
       }
     });
   };
 
   const leaveRace = () => {
+    if (raceSessionRef.current) {
+      leaveLocalRoom(raceSessionRef.current);
+    }
     raceUnsubRef.current?.();
     botStopRef.current?.();
     if (countdownTimerRef.current !== null) {
-      window.clearInterval(countdownTimerRef.current);
+      window.clearTimeout(countdownTimerRef.current);
       countdownTimerRef.current = null;
     }
     raceUnsubRef.current = null;
@@ -211,6 +269,7 @@ export default function App() {
     setRaceRoom(null);
     setRacePlayers([]);
     setCountdown(null);
+    setStartingRace(false);
     setLobbyError('');
   };
 
@@ -228,46 +287,71 @@ export default function App() {
       setLobbyError(res.error);
       return;
     }
+    setInviteCode('');
     setRaceSession(res);
     attachRoomSubscription(res);
   };
 
-  const handleStartRace = async () => {
+  const handleToggleReady = (ready: boolean) => {
     if (!raceSession) return;
+    void setPlayerReady(raceSession, raceSession.playerId, ready);
+  };
+
+  const handleAddBots = () => {
+    if (!raceSession) return;
+    void addBotsToRoom(raceSession);
+  };
+
+  const handleSendCheer = (cheer: string) => {
+    if (!raceSession) return;
+    const me = racePlayersRef.current.find((p) => p.id === raceSession.playerId);
+    const av = me ? me.avatar : save.playerAvatar;
+    void sendPlayerCheer(raceSession, raceSession.playerId, av, cheer);
+  };
+
+  const handleRematch = async () => {
+    if (!raceSession) return;
+    botStopRef.current?.();
+    botStopRef.current = null;
+    await resetRoomForRematch(raceSession, racePlayersRef.current);
+    setScreen('lobby');
+  };
+
+  const handleStartRace = async () => {
+    if (!raceSession || startingRace || countdown !== null) return;
+    setStartingRace(true);
     const endsAt = Date.now() + 3100;
     await updateRoomStatus(raceSession, 'countdown', { countdownEndsAt: endsAt });
-    setCountdown(3);
-    soundEngine.playCountdownBeep(false);
 
-    let left = 3;
-    if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current);
-    countdownTimerRef.current = window.setInterval(async () => {
-      left -= 1;
-      setCountdown(left);
-      soundEngine.playCountdownBeep(left <= 0);
-      if (left <= 0) {
-        if (countdownTimerRef.current !== null) {
-          window.clearInterval(countdownTimerRef.current);
-          countdownTimerRef.current = null;
-        }
-        await updateRoomStatus(raceSession, 'racing', {
-          startedAt: Date.now(),
-          countdownEndsAt: null,
-        });
-        if (raceSession.mode === 'bots') {
-          botStopRef.current = startBotSimulation(raceSession);
-        }
+    if (countdownTimerRef.current !== null) window.clearTimeout(countdownTimerRef.current);
+    countdownTimerRef.current = window.setTimeout(async () => {
+      countdownTimerRef.current = null;
+      const curPlayers = racePlayersRef.current;
+      // Clear lobby "Ready" (100%) flags back to 0% before racing!
+      await Promise.all(
+        curPlayers
+          .filter((p) => !p.isBot && p.progress > 0)
+          .map((p) => updatePlayerProgress(raceSession, p.id, 'clean', 0))
+      );
+      await updateRoomStatus(raceSession, 'racing', {
+        startedAt: Date.now(),
+        countdownEndsAt: null,
+      });
+      const bots = curPlayers.filter((p) => p.isBot);
+      if (bots.length > 0) {
+        botStopRef.current = startBotSimulation(raceSession, bots);
       }
-    }, 1000);
+      setStartingRace(false);
+    }, 3150);
   };
 
   const handleRaceProgress = useCallback(
-    (step: StepId, progress: number) => {
+    (step: StepId, progress: number, immediate = false) => {
       if (!raceSession || !raceRoom || raceRoom.status !== 'racing') return;
       const now = Date.now();
-      if (now - progressThrottleRef.current < 900) return;
+      if (!immediate && now - progressThrottleRef.current < 900) return;
       progressThrottleRef.current = now;
-      updatePlayerProgress(raceSession, raceSession.playerId, step, progress);
+      void updatePlayerProgress(raceSession, raceSession.playerId, step, progress);
     },
     [raceSession, raceRoom]
   );
@@ -579,7 +663,9 @@ export default function App() {
           raceRoom={raceRoom}
           racePlayers={racePlayers}
           raceStartMs={raceRoom?.startedAt}
+          myPlayerId={raceSession?.playerId}
           onRaceProgress={raceRoom ? handleRaceProgress : undefined}
+          onSendCheer={raceRoom ? handleSendCheer : undefined}
           onConsumeSupply={handleConsumeSupply}
           onBuyQuick={handleBuyItem}
           onOpenShop={openShop}
@@ -632,6 +718,8 @@ export default function App() {
           players={racePlayers}
           errorMsg={lobbyError}
           countdown={countdown}
+          initialInviteCode={inviteCode}
+          isStartingRace={startingRace}
           onUpdateProfile={(playerName, playerAvatar) =>
             updateSave((prev) => ({ ...prev, playerName, playerAvatar }))
           }
@@ -640,6 +728,9 @@ export default function App() {
           onPickCharacter={(charId) => {
             if (raceSession) updateRoomCharacter(raceSession, charId);
           }}
+          onToggleReady={handleToggleReady}
+          onAddBots={handleAddBots}
+          onSendCheer={handleSendCheer}
           onStartRace={handleStartRace}
           onBack={() => {
             leaveRace();
@@ -653,6 +744,14 @@ export default function App() {
           players={racePlayers}
           myPlayerId={raceSession.playerId}
           rewardCoins={raceRewardCoins}
+          isHost={Boolean(raceRoom && raceRoom.hostId === raceSession.playerId)}
+          roomCode={raceSession.code}
+          onRematch={() => void handleRematch()}
+          onSendCheer={handleSendCheer}
+          onOpenLookbook={() => {
+            leaveRace();
+            setScreen('lookbook');
+          }}
           onRaceAgain={() => {
             leaveRace();
             setScreen('lobby');
