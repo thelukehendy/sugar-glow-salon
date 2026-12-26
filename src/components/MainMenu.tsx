@@ -3,13 +3,17 @@ import { CHARACTERS } from '../data/characters';
 import { soundEngine } from '../audio/soundEngine';
 
 interface MainMenuProps {
+  savedCount: number;
   onPlay: () => void;
+  onOpenLookbook: () => void;
   onMultiplayer: () => void;
   onOpenShop: () => void;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
+  savedCount,
   onPlay,
+  onOpenLookbook,
   onMultiplayer,
   onOpenShop,
 }) => {
@@ -32,6 +36,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         >
           <span>✨</span>
           <span>Play Salon</span>
+        </button>
+
+        <button
+          className="candy-btn btn-mint btn-lg"
+          onMouseEnter={() => soundEngine.playHover()}
+          onClick={() => {
+            soundEngine.playPop(1.04);
+            onOpenLookbook();
+          }}
+        >
+          <span>🖼️</span>
+          <span>My Lookbook{savedCount > 0 ? ` (${savedCount})` : ''}</span>
         </button>
 
         <button

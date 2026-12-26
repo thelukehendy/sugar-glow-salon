@@ -534,6 +534,192 @@ body,
   color: #b02875;
 }
 
+/* ==================== LOOKBOOK & SAVED CREATIONS ==================== */
+.card-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: auto;
+}
+
+.candy-btn.btn-sm.card-icon-btn {
+  width: 36px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: 0.92rem;
+}
+
+.panel-header .panel-title {
+  flex: 1;
+  text-align: center;
+}
+
+.draft-pill-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #064e3b;
+  background: linear-gradient(180deg, #a7f3d0 0%, #34d399 100%);
+  border: 2px solid #fff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.16);
+  white-space: nowrap;
+}
+
+.draft-pill-badge.photo-top-right {
+  bottom: auto;
+  left: auto;
+  transform: none;
+  top: 8px;
+  right: 8px;
+  color: #fff;
+  background: linear-gradient(180deg, #ff8ed0 0%, #ff4f9e 100%);
+}
+
+.saved-lookbook-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #d1fae5 0%, #a7f3d0 100%);
+  border: 2px solid #fff;
+  color: #065f46;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  font-weight: 700;
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.18);
+}
+
+.lookbook-scroll {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+  padding: 4px 4px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.lookbook-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lookbook-section-title {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(255, 252, 255, 0.92);
+  border: 2.5px solid #fff;
+  box-shadow: 0 4px 10px rgba(173, 55, 132, 0.15);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--candy-berry);
+}
+
+.lookbook-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+  width: 100%;
+}
+
+.lookbook-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 252, 255, 0.94);
+  border: 3.5px solid #fff;
+  border-radius: 26px;
+  padding: 12px;
+  box-shadow: var(--shadow-candy);
+  text-align: center;
+  min-width: 0;
+}
+
+.lookbook-card.draft-card {
+  border-color: #a7f3d0;
+}
+
+.lookbook-photo {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 3px solid var(--card-accent, #ff8ed0);
+  background: #fff0f6;
+}
+
+.lookbook-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lookbook-card h3 {
+  margin: 4px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--candy-berry);
+}
+
+.lookbook-meta {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #8c5a94;
+  margin-bottom: 2px;
+}
+
+.lookbook-empty {
+  margin: auto;
+  max-width: 420px;
+  padding: 28px 22px;
+  border-radius: 28px;
+  background: rgba(255, 252, 255, 0.94);
+  border: 3.5px solid #fff;
+  box-shadow: var(--shadow-candy);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.lookbook-empty h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  color: var(--candy-berry);
+}
+
+.lookbook-empty p {
+  margin: 0 0 6px;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  color: #7c4d84;
+  font-weight: 700;
+}
+
 /* ==================== SALON WORKSPACE ==================== */
 .salon-layout {
   position: relative;
@@ -1543,9 +1729,11 @@ body,
   }
   .reveal-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 12px;
   }
   .reveal-stage-box {
-    height: 290px;
+    height: 220px;
   }
   .brush-cursor {
     display: none;
@@ -1605,6 +1793,40 @@ body,
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
+  }
+  .lookbook-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .lookbook-card {
+    padding: 8px;
+    border-radius: 20px;
+    border-width: 2.5px;
+  }
+  .lookbook-photo {
+    border-radius: 14px;
+    border-width: 2.5px;
+  }
+  .lookbook-card h3 {
+    font-size: 0.98rem;
+  }
+  .draft-pill-badge.photo-top-right {
+    font-size: 0.62rem;
+    padding: 2px 6px;
+    top: 5px;
+    right: 5px;
+  }
+  .card-action-row {
+    gap: 4px;
+  }
+  .card-action-row .candy-btn.btn-sm:not(.card-icon-btn) {
+    padding: 5px 6px !important;
+    font-size: 0.72rem !important;
+  }
+  .candy-btn.btn-sm.card-icon-btn {
+    width: 31px;
+    height: 31px;
+    font-size: 0.82rem;
   }
   .menu-preview-row {
     gap: 4px;

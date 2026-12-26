@@ -1,18 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryId,
   Character,
+  CharacterDraft,
   MakeoverScore,
   MakeupToolId,
   PlayerSave,
   RacePlayer,
   RaceRoom,
+  RestorableSalonState,
   ShopCategory,
   ShopItem,
   StampId,
   StepId,
 } from '../types';
 import { FaceStage3D, FaceStage3DHandle, FocusAreaId } from './FaceStage3D';
+import { saveDraft } from '../data/creationsStore';
 import { getItemsByCategory, getShopItem } from '../data/shopItems';
 import { STAMP_META, STYLE_PROMPTS } from '../data/stylePrompts';
 import { soundEngine } from '../audio/soundEngine';
@@ -22,6 +25,9 @@ import { calculateMakeoverScore } from '../utils/scoring';
 interface SalonWorkspaceProps {
   character: Character;
   save: PlayerSave;
+  initialDraft?: RestorableSalonState | null;
+  editingCreationId?: string | null;
+  onDraftSaved?: (draft: CharacterDraft) => void;
   raceRoom?: RaceRoom | null;
   racePlayers?: RacePlayer[];
   raceStartMs?: number | null;
@@ -29,7 +35,12 @@ interface SalonWorkspaceProps {
   onConsumeSupply: (itemId: string) => void;
   onBuyQuick: (item: ShopItem) => void;
   onOpenShop: (cat: ShopCategory) => void;
-  onFinishMakeover: (score: MakeoverScore, snapshotDataUrl: string, thumbDataUrl: string) => void;
+  onFinishMakeover: (
+    score: MakeoverScore,
+    snapshotDataUrl: string,
+    thumbDataUrl: string,
+    restorableState: RestorableSalonState
+  ) => void;
   onBack: () => void;
 }
 
@@ -62,6 +73,9 @@ const MAKEUP_TOOLS: Array<{ id: MakeupToolId; label: string; icon: string }> = [
 export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   character,
   save,
+  initialDraft = null,
+  editingCreationId = null,
+  onDraftSaved,
   raceRoom,
   racePlayers = [],
   raceStartMs,
@@ -74,9 +88,12 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
 }) => {
   const stageRef = useRef<FaceStage3DHandle>(null);
   const soakIntervalRef = useRef<number | null>(null);
-  const noZitAnnouncedRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const hasUserChangeRef = useRef(false);
+  const finishingRef = useRef(false);
+  const noZitAnnouncedRef = useRef(Boolean(initialDraft && (initialDraft.zits?.length ?? 0) === 0));
 
-  const [step, setStep] = useState<StepId>('clean');
+  const [step, setStep] = useState<StepId>(initialDraft?.step ?? 'clean');
   const [spinMode, setSpinMode] = useState(false);
   const [zoom, setZoom] = useState(1.0);
   const [focusArea, setFocusArea] = useState<FocusAreaId>('full');
@@ -84,11 +101,15 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   const [brushSize, setBrushSize] = useState(38);
 
   // Step progress state
-  const [cleanPct, setCleanPct] = useState(0);
-  const [zitsCleared, setZitsCleared] = useState(0);
-  const [zitsTotal, setZitsTotal] = useState(1);
-  const [maskPct, setMaskPct] = useState(0);
-  const [maskPhase, setMaskPhase] = useState<'apply' | 'soak' | 'done'>('apply');
+  const [cleanPct, setCleanPct] = useState(initialDraft?.cleanPct ?? 0);
+  const [zitsCleared, setZitsCleared] = useState(
+    initialDraft ? initialDraft.zits.filter((z) => z.cleared).length : 0
+  );
+  const [zitsTotal, setZitsTotal] = useState(initialDraft ? initialDraft.zits.length : 1);
+  const [maskPct, setMaskPct] = useState(initialDraft?.maskPct ?? 0);
+  const [maskPhase, setMaskPhase] = useState<'apply' | 'soak' | 'done'>(
+    initialDraft?.maskPhase === 'soak' ? 'done' : (initialDraft?.maskPhase ?? 'apply')
+  );
   const [soakSecondsLeft, setSoakSecondsLeft] = useState(0);
 
   // Selected supplies
@@ -106,36 +127,177 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
 
   // Step 4 state
   const [makeupTool, setMakeupTool] = useState<MakeupToolId>('eyeshadow');
-  const [stayInLines, setStayInLines] = useState(true);
+  const [stayInLines, setStayInLines] = useState(initialDraft?.stayInLines ?? true);
   const [zoneIntensity, setZoneIntensity] = useState<
     Record<'eyeshadow' | 'eyeliner' | 'blush' | 'highlighter' | 'lips', number>
-  >({
-    eyeshadow: 1.0,
-    eyeliner: 1.0,
-    blush: 1.0,
-    highlighter: 1.0,
-    lips: 1.0,
-  });
-  const [selectedStyleId, setSelectedStyleId] = useState(character.favoriteStyleId);
+  >(
+    initialDraft?.zoneIntensity
+      ? { ...initialDraft.zoneIntensity }
+      : {
+          eyeshadow: 1.0,
+          eyeliner: 1.0,
+          blush: 1.0,
+          highlighter: 1.0,
+          lips: 1.0,
+        }
+  );
+  const [selectedStyleId, setSelectedStyleId] = useState(
+    initialDraft?.selectedStyleId ?? character.favoriteStyleId
+  );
   const [showStyleCard, setShowStyleCard] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 780 : true
   );
   const [selectedColor, setSelectedColor] = useState('#ff85c0');
   const [selectedStamp, setSelectedStamp] = useState<StampId>('heartGem');
-  const [activeAccessories, setActiveAccessories] = useState<Record<AccessoryId, boolean>>({
-    bow: false,
-    tiara: false,
-    flowerCrown: false,
-    earrings: false,
-    glasses: false,
-  });
+  const [activeAccessories, setActiveAccessories] = useState<Record<AccessoryId, boolean>>(
+    initialDraft?.activeAccessories
+      ? { ...initialDraft.activeAccessories }
+      : {
+          bow: false,
+          tiara: false,
+          flowerCrown: false,
+          earrings: false,
+          glasses: false,
+        }
+  );
 
   // Track metrics for scoring
-  const [usedSupplyIds, setUsedSupplyIds] = useState<string[]>([]);
-  const [makeupToolsUsed, setMakeupToolsUsed] = useState<Set<string>>(new Set());
-  const [makeupStrokes, setMakeupStrokes] = useState(0);
+  const [usedSupplyIds, setUsedSupplyIds] = useState<string[]>(
+    initialDraft?.usedSupplyIds ? [...initialDraft.usedSupplyIds] : []
+  );
+  const [makeupToolsUsed, setMakeupToolsUsed] = useState<Set<string>>(
+    () => new Set(initialDraft?.makeupToolsUsed ?? [])
+  );
+  const [makeupStrokes, setMakeupStrokes] = useState(initialDraft?.makeupStrokes ?? 0);
   const [bubble, setBubble] = useState<SpeechBubbleEvent | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Mirror latest React state into a ref so debounced/flush saves never read stale closures
+  const latestSalonRef = useRef({
+    step,
+    cleanPct,
+    zitsCleared,
+    zitsTotal,
+    maskPct,
+    maskPhase,
+    stayInLines,
+    selectedStyleId,
+    zoneIntensity,
+    activeAccessories,
+    makeupToolsUsed,
+    usedSupplyIds,
+    makeupStrokes,
+    raceRoom,
+    editingCreationId,
+  });
+  latestSalonRef.current = {
+    step,
+    cleanPct,
+    zitsCleared,
+    zitsTotal,
+    maskPct,
+    maskPhase,
+    stayInLines,
+    selectedStyleId,
+    zoneIntensity,
+    activeAccessories,
+    makeupToolsUsed,
+    usedSupplyIds,
+    makeupStrokes,
+    raceRoom,
+    editingCreationId,
+  };
+
+  const buildRestorableState = useCallback(async (): Promise<RestorableSalonState | null> => {
+    if (!stageRef.current) return null;
+    const stageState = await stageRef.current.exportStageState();
+    const cur = latestSalonRef.current;
+    return {
+      ...stageState,
+      step: cur.step,
+      maskPhase: cur.maskPhase === 'soak' ? 'done' : cur.maskPhase,
+      stayInLines: cur.stayInLines,
+      selectedStyleId: cur.selectedStyleId,
+      zoneIntensity: { ...cur.zoneIntensity },
+      activeAccessories: { ...cur.activeAccessories },
+      makeupToolsUsed: Array.from(cur.makeupToolsUsed),
+      usedSupplyIds: [...cur.usedSupplyIds],
+    };
+  }, []);
+
+  const persistCurrentDraft = useCallback(async () => {
+    const cur = latestSalonRef.current;
+    if (cur.raceRoom || finishingRef.current || !hasUserChangeRef.current) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const metrics = stage.getMetrics();
+    const hasAcc = Object.values(cur.activeAccessories).some(Boolean);
+    const hasProgress =
+      metrics.cleanPct > 0 ||
+      metrics.zitsCleared > 0 ||
+      metrics.maskPct > 0 ||
+      cur.maskPhase !== 'apply' ||
+      metrics.makeupStrokes > 0 ||
+      hasAcc;
+    if (!hasProgress) return;
+
+    const state = await buildRestorableState();
+    if (!state || finishingRef.current) return;
+    const previewDataUrl = stage.captureSnapshot(260, 0.74, true);
+    const draft: CharacterDraft = {
+      characterId: character.id,
+      updatedAt: Date.now(),
+      previewDataUrl,
+      state,
+    };
+    await saveDraft(draft);
+    onDraftSaved?.(draft);
+  }, [buildRestorableState, character.id, onDraftSaved]);
+
+  const scheduleDraftSave = useCallback(() => {
+    if (latestSalonRef.current.raceRoom || finishingRef.current) return;
+    hasUserChangeRef.current = true;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistCurrentDraft();
+    }, 900);
+  }, [persistCurrentDraft]);
+
+  // Flush draft save when hiding/refreshing Safari so kids never lose progress!
+  useEffect(() => {
+    const flushNow = () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void persistCurrentDraft();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushNow);
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [persistCurrentDraft]);
+
+  // Schedule auto-save when step / accessories / sliders / style change AFTER first real edit
+  const mountedControlsRef = useRef(false);
+  useEffect(() => {
+    if (!mountedControlsRef.current) {
+      mountedControlsRef.current = true;
+      return;
+    }
+    if (!hasUserChangeRef.current) return;
+    scheduleDraftSave();
+  }, [step, maskPhase, activeAccessories, zoneIntensity, stayInLines, selectedStyleId, scheduleDraftSave]);
 
   // Announce welcome quote on mount & clear mask soak timer on unmount
   useEffect(() => {
@@ -180,10 +342,12 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     }
   }, [step, zitsTotal, character]);
 
-  // Reset per-client announcement flag when switching character
+  // Reset per-client announcement flag when switching character (unless resumed with 0 zits)
   useEffect(() => {
-    noZitAnnouncedRef.current = false;
-  }, [character.id]);
+    if (!initialDraft) {
+      noZitAnnouncedRef.current = false;
+    }
+  }, [character.id, initialDraft]);
 
   // Auto-fallback to another owned supply if the selected one runs out of uses
   useEffect(() => {
@@ -275,7 +439,23 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     }, 1000);
   };
 
-  const handleFinish = () => {
+  const handleBack = async () => {
+    soundEngine.playPop(0.85);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await persistCurrentDraft();
+    onBack();
+  };
+
+  const handleFinish = async () => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     soundEngine.playStepFanfare();
     const metrics = stageRef.current?.getMetrics() || {
       cleanPct,
@@ -298,10 +478,28 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
       usedSupplyIds,
       selectedStyleId,
     });
-    const fullSnap = stageRef.current?.captureSnapshot(620, 0.85) || '';
-    const thumbSnap = stageRef.current?.captureSnapshot(220, 0.62) || '';
+    const fullSnap = stageRef.current?.captureSnapshot(620, 0.85, true) || '';
+    const thumbSnap = stageRef.current?.captureSnapshot(220, 0.62, true) || '';
+    const restorableState = (await buildRestorableState()) || {
+      layers: {},
+      cleanPct: metrics.cleanPct,
+      maskPct: metrics.maskPct,
+      maskGlowBoost: maskPhase === 'done' ? 1 : 0,
+      rinseAlpha: maskPhase === 'done' ? 0 : 1,
+      zits: [],
+      makeupStrokes: metrics.makeupStrokes,
+      consumedSupplyForStep: { clean: false, zits: false, mask: false },
+      step,
+      maskPhase: maskPhase === 'soak' ? 'done' : maskPhase,
+      stayInLines,
+      selectedStyleId,
+      zoneIntensity: { ...zoneIntensity },
+      activeAccessories: { ...activeAccessories },
+      makeupToolsUsed: Array.from(makeupToolsUsed),
+      usedSupplyIds: [...usedSupplyIds],
+    };
     voiceEngine.react(character, 'finish', 0);
-    onFinishMakeover(score, fullSnap, thumbSnap);
+    onFinishMakeover(score, fullSnap, thumbSnap, restorableState);
   };
 
   const activeStylePrompt =
@@ -349,8 +547,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
           className="candy-btn btn-soft btn-sm"
           onMouseEnter={() => soundEngine.playHover()}
           onClick={() => {
-            soundEngine.playPop(0.85);
-            onBack();
+            void handleBack();
           }}
         >
           ← Back
@@ -413,6 +610,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
             cleanserPower={activeCleanser.power || 1}
             zitToolPower={activeZitTool.power || 1}
             maskPhase={maskPhase}
+            initialDraft={initialDraft}
+            onStateMutated={scheduleDraftSave}
             activeAccessories={activeAccessories}
             hasSupplyForStep={hasSupplyForStep}
             onSupplyNeeded={() => {
@@ -1102,6 +1301,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                             return;
                           }
                           soundEngine.playGemPlace();
+                          hasUserChangeRef.current = true;
                           setActiveAccessories((prev) => {
                             const next = { ...prev, [aid]: !prev[aid] };
                             if (next[aid]) {

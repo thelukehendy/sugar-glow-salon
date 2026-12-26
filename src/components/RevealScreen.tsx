@@ -6,6 +6,9 @@ interface RevealScreenProps {
   character: Character;
   score: MakeoverScore;
   snapshotDataUrl: string;
+  isUpdatedLook?: boolean;
+  onKeepEditing: () => void;
+  onOpenLookbook: () => void;
   onNextClient: () => void;
   onOpenShop: () => void;
   onMenu: () => void;
@@ -17,6 +20,9 @@ export const RevealScreen: React.FC<RevealScreenProps> = ({
   character,
   score,
   snapshotDataUrl,
+  isUpdatedLook = false,
+  onKeepEditing,
+  onOpenLookbook,
   onNextClient,
   onOpenShop,
   onMenu,
@@ -101,6 +107,10 @@ export const RevealScreen: React.FC<RevealScreenProps> = ({
                 {score.compliment}
               </div>
 
+              <div className="saved-lookbook-banner">
+                💖 {isUpdatedLook ? 'Updated in My Lookbook!' : 'Saved to My Lookbook!'}
+              </div>
+
               <div className="score-row">
                 <span>🫧 Clean Face ({score.cleanPct}%)</span>
                 <span>{'⭐'.repeat(score.cleanStars)}</span>
@@ -133,6 +143,12 @@ export const RevealScreen: React.FC<RevealScreenProps> = ({
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
+                <button className="candy-btn btn-sm" onClick={onKeepEditing}>
+                  🎨 Keep Editing
+                </button>
+                <button className="candy-btn btn-lavender btn-sm" onClick={onOpenLookbook}>
+                  🖼️ Lookbook
+                </button>
                 <button className="candy-btn btn-sky btn-sm" onClick={handleSavePhoto}>
                   📸 Save Photo
                 </button>

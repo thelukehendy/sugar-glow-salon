@@ -5,6 +5,7 @@ export type ScreenId =
   | 'clients'
   | 'salon'
   | 'reveal'
+  | 'lookbook'
   | 'lobby'
   | 'podium';
 
@@ -167,6 +168,67 @@ export interface MakeoverScore {
   clientTip: number;
   totalCoins: number;
   compliment: string;
+}
+
+export type FaceLayerKey =
+  | 'dirt'
+  | 'maskPaint'
+  | 'shadowPaint'
+  | 'linerPaint'
+  | 'blushPaint'
+  | 'highlightPaint'
+  | 'lipsPaint'
+  | 'artOverlay'
+  | 'sparkle'
+  | 'gloss';
+
+export type SerializedFaceLayers = Partial<Record<FaceLayerKey, Blob | null>>;
+
+export interface RestorableStageState {
+  layers: SerializedFaceLayers;
+  cleanPct: number;
+  maskPct: number;
+  maskGlowBoost: number;
+  rinseAlpha: number;
+  zits: ZitSpot[];
+  makeupStrokes: number;
+  consumedSupplyForStep: {
+    clean: boolean;
+    zits: boolean;
+    mask: boolean;
+  };
+}
+
+export interface RestorableSalonState extends RestorableStageState {
+  step: StepId;
+  maskPhase: 'apply' | 'soak' | 'done';
+  stayInLines: boolean;
+  selectedStyleId: string;
+  zoneIntensity: ZoneIntensityMap;
+  activeAccessories: Record<AccessoryId, boolean>;
+  makeupToolsUsed: string[];
+  usedSupplyIds: string[];
+}
+
+export interface CharacterDraft {
+  characterId: string;
+  updatedAt: number;
+  previewDataUrl: string;
+  state: RestorableSalonState;
+}
+
+export interface SavedCreation {
+  id: string;
+  characterId: string;
+  characterName: string;
+  createdAt: number;
+  updatedAt: number;
+  stars: number;
+  qualityScore: number;
+  styleId: string;
+  styleName: string;
+  snapshotDataUrl: string;
+  state: RestorableSalonState;
 }
 
 export interface PlayerSave {

@@ -1,16 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Character,
+  CharacterDraft,
   MakeoverScore,
   PlayerSave,
   RacePlayer,
   RaceRoom,
+  RestorableSalonState,
+  SavedCreation,
   ScreenId,
   ShopCategory,
   ShopItem,
   StepId,
 } from './types';
 import { CHARACTERS, getCharacterById } from './data/characters';
+import { STYLE_PROMPTS } from './data/stylePrompts';
+import {
+  deleteCreation,
+  deleteDraft,
+  getAllCreations,
+  getAllDrafts,
+  saveCreation,
+} from './data/creationsStore';
 import {
   loadSave,
   needsCandyJobRescue,
@@ -21,6 +32,7 @@ import { soundEngine } from './audio/soundEngine';
 import { voiceEngine } from './audio/voiceEngine';
 import { MainMenu } from './components/MainMenu';
 import { ClientSelect } from './components/ClientSelect';
+import { LookbookScreen } from './components/LookbookScreen';
 import { SalonWorkspace } from './components/SalonWorkspace';
 import { RevealScreen } from './components/RevealScreen';
 import { CandyShopModal } from './components/CandyShopModal';
@@ -54,6 +66,13 @@ export default function App() {
   const [activeChar, setActiveChar] = useState<Character>(CHARACTERS[0]);
   const [lastScore, setLastScore] = useState<MakeoverScore | null>(null);
   const [lastSnapshot, setLastSnapshot] = useState<string>('');
+  const [draftsByChar, setDraftsByChar] = useState<Record<string, CharacterDraft>>({});
+  const [creations, setCreations] = useState<SavedCreation[]>([]);
+  const [activeDraft, setActiveDraft] = useState<RestorableSalonState | null>(null);
+  const [editingCreationId, setEditingCreationId] = useState<string | null>(null);
+  const [lastSavedCreation, setLastSavedCreation] = useState<SavedCreation | null>(null);
+  const [lastWasUpdate, setLastWasUpdate] = useState(false);
+  const [salonKey, setSalonKey] = useState(0);
   const [shopOpen, setShopOpen] = useState(false);
   const [shopCategory, setShopCategory] = useState<ShopCategory>('cleanser');
   const [catchGameOpen, setCatchGameOpen] = useState(false);
@@ -72,6 +91,21 @@ export default function App() {
   const raceUnsubRef = useRef<(() => void) | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const progressThrottleRef = useRef(0);
+
+  // Load persisted in-progress drafts & saved Lookbook creations from IndexedDB
+  useEffect(() => {
+    let alive = true;
+    void Promise.all([getAllDrafts(), getAllCreations()]).then(([draftList, creationList]) => {
+      if (!alive) return;
+      const map: Record<string, CharacterDraft> = {};
+      for (const d of draftList) map[d.characterId] = d;
+      setDraftsByChar(map);
+      setCreations(creationList);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Sync audio preferences
   useEffect(() => {
@@ -238,13 +272,104 @@ export default function App() {
     [raceSession, raceRoom]
   );
 
+  const handleDraftSaved = useCallback((draft: CharacterDraft) => {
+    setDraftsByChar((prev) => ({ ...prev, [draft.characterId]: draft }));
+  }, []);
+
+  const handleStartFresh = (char: Character) => {
+    leaveRace();
+    void deleteDraft(char.id);
+    setDraftsByChar((prev) => {
+      if (!prev[char.id]) return prev;
+      const next = { ...prev };
+      delete next[char.id];
+      return next;
+    });
+    setActiveChar(char);
+    setActiveDraft(null);
+    setEditingCreationId(null);
+    setSalonKey((k) => k + 1);
+    setScreen('salon');
+  };
+
+  const handleResumeDraft = (char: Character, draft: CharacterDraft) => {
+    leaveRace();
+    setActiveChar(char);
+    setActiveDraft(draft.state);
+    setEditingCreationId(null);
+    setSalonKey((k) => k + 1);
+    setScreen('salon');
+  };
+
+  const handleEditCreation = (creation: SavedCreation) => {
+    leaveRace();
+    setActiveChar(getCharacterById(creation.characterId));
+    setActiveDraft(creation.state);
+    setEditingCreationId(creation.id);
+    setSalonKey((k) => k + 1);
+    setScreen('salon');
+  };
+
+  const handleDeleteDraft = (characterId: string) => {
+    void deleteDraft(characterId);
+    setDraftsByChar((prev) => {
+      const next = { ...prev };
+      delete next[characterId];
+      return next;
+    });
+  };
+
+  const handleDeleteCreation = (id: string) => {
+    void deleteCreation(id);
+    setCreations((prev) => prev.filter((c) => c.id !== id));
+    setLastSavedCreation((prev) => (prev?.id === id ? null : prev));
+  };
+
   const handleFinishMakeover = async (
     score: MakeoverScore,
     fullSnap: string,
-    thumbSnap: string
+    thumbSnap: string,
+    restorableState: RestorableSalonState
   ) => {
     setLastScore(score);
     setLastSnapshot(fullSnap);
+
+    // Save or update creation in persistent My Lookbook gallery (IndexedDB)
+    const now = Date.now();
+    const existing = editingCreationId
+      ? creations.find((c) => c.id === editingCreationId)
+      : undefined;
+    const styleObj = STYLE_PROMPTS.find((s) => s.id === restorableState.selectedStyleId);
+    const saved: SavedCreation = {
+      id: existing ? existing.id : `look_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      characterId: activeChar.id,
+      characterName: activeChar.name,
+      createdAt: existing ? existing.createdAt : now,
+      updatedAt: now,
+      stars: score.overallStars,
+      qualityScore: score.qualityScore,
+      styleId: restorableState.selectedStyleId,
+      styleName: styleObj ? styleObj.name : activeChar.favoriteStyle,
+      snapshotDataUrl: fullSnap,
+      state: restorableState,
+    };
+    await saveCreation(saved);
+    setCreations((prev) => {
+      const filtered = prev.filter((c) => c.id !== saved.id);
+      return [saved, ...filtered].slice(0, 60);
+    });
+    setLastSavedCreation(saved);
+    setLastWasUpdate(Boolean(existing));
+
+    if (!raceSession) {
+      void deleteDraft(activeChar.id);
+      setDraftsByChar((prev) => {
+        if (!prev[activeChar.id]) return prev;
+        const next = { ...prev };
+        delete next[activeChar.id];
+        return next;
+      });
+    }
 
     // Update save coins, stars & best score
     updateSave((prev) => {
@@ -410,7 +535,9 @@ export default function App() {
       {/* Active Screen */}
       {screen === 'menu' && (
         <MainMenu
+          savedCount={creations.length + Object.keys(draftsByChar).length}
           onPlay={() => setScreen('clients')}
+          onOpenLookbook={() => setScreen('lookbook')}
           onMultiplayer={() => setScreen('lobby')}
           onOpenShop={() => openShop('cleanser')}
         />
@@ -419,19 +546,36 @@ export default function App() {
       {screen === 'clients' && (
         <ClientSelect
           save={save}
-          onSelect={(char) => {
-            leaveRace();
-            setActiveChar(char);
-            setScreen('salon');
-          }}
+          draftsByChar={draftsByChar}
+          savedCount={creations.length + Object.keys(draftsByChar).length}
+          onResume={handleResumeDraft}
+          onStartFresh={handleStartFresh}
+          onOpenLookbook={() => setScreen('lookbook')}
+          onBack={() => setScreen('menu')}
+        />
+      )}
+
+      {screen === 'lookbook' && (
+        <LookbookScreen
+          drafts={Object.values(draftsByChar).sort((a, b) => b.updatedAt - a.updatedAt)}
+          creations={creations}
+          onResumeDraft={(draft) => handleResumeDraft(getCharacterById(draft.characterId), draft)}
+          onDeleteDraft={handleDeleteDraft}
+          onEditCreation={handleEditCreation}
+          onDeleteCreation={handleDeleteCreation}
+          onStartNew={() => setScreen('clients')}
           onBack={() => setScreen('menu')}
         />
       )}
 
       {screen === 'salon' && (
         <SalonWorkspace
+          key={`${activeChar.id}-${salonKey}-${raceRoom?.code || 'solo'}`}
           character={activeChar}
           save={save}
+          initialDraft={raceRoom ? null : activeDraft}
+          editingCreationId={raceRoom ? null : editingCreationId}
+          onDraftSaved={handleDraftSaved}
           raceRoom={raceRoom}
           racePlayers={racePlayers}
           raceStartMs={raceRoom?.startedAt}
@@ -456,6 +600,15 @@ export default function App() {
           character={activeChar}
           score={lastScore}
           snapshotDataUrl={lastSnapshot}
+          isUpdatedLook={lastWasUpdate}
+          onKeepEditing={() => {
+            if (lastSavedCreation) {
+              handleEditCreation(lastSavedCreation);
+            } else {
+              setScreen('clients');
+            }
+          }}
+          onOpenLookbook={() => setScreen('lookbook')}
           onNextClient={() => setScreen('clients')}
           onOpenShop={() => openShop('accessory')}
           onMenu={() => setScreen('menu')}

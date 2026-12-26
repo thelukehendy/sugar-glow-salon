@@ -3,7 +3,10 @@ import * as THREE from 'three';
 import {
   AccessoryId,
   Character,
+  FaceLayerKey,
   MakeupToolId,
+  RestorableStageState,
+  SerializedFaceLayers,
   StampId,
   StepId,
   ZitSpot,
@@ -30,7 +33,8 @@ export interface FaceStage3DHandle {
   undoMakeup: () => void;
   clearMakeup: () => void;
   triggerMaskRinse: () => void;
-  captureSnapshot: (maxWidth?: number, quality?: number) => string;
+  captureSnapshot: (maxWidth?: number, quality?: number, forceFullFrame?: boolean) => string;
+  exportStageState: () => Promise<RestorableStageState>;
   resetView: () => void;
   getMetrics: () => {
     cleanPct: number;
@@ -74,6 +78,66 @@ interface FaceStage3DProps {
   onConsumeActiveSupply: () => void;
   autoSpinShowcase?: boolean;
   readOnly?: boolean;
+  initialDraft?: RestorableStageState | null;
+  onStateMutated?: () => void;
+}
+
+const PERSIST_LAYER_KEYS: FaceLayerKey[] = [
+  'dirt',
+  'maskPaint',
+  'shadowPaint',
+  'linerPaint',
+  'blushPaint',
+  'highlightPaint',
+  'lipsPaint',
+  'artOverlay',
+  'sparkle',
+  'gloss',
+];
+
+function canvasHasAlpha(canvas: HTMLCanvasElement): boolean {
+  const probe = document.createElement('canvas');
+  probe.width = 64;
+  probe.height = 64;
+  const ctx = probe.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.drawImage(canvas, 0, 0, 64, 64);
+  const data = ctx.getImageData(0, 0, 64, 64).data;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] > 4) return true;
+  }
+  return false;
+}
+
+function encodeCanvasPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function drawBlobToCanvas(blob: Blob, target: HTMLCanvasElement): Promise<void> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const ctx = target.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, target.width, target.height);
+        ctx.drawImage(img, 0, 0, target.width, target.height);
+      }
+      URL.revokeObjectURL(url);
+      resolve();
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve();
+    };
+    img.src = url;
+  });
 }
 
 const TEX_SIZE = 1024;
@@ -123,11 +187,15 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       onConsumeActiveSupply,
       autoSpinShowcase = false,
       readOnly = false,
+      initialDraft = null,
+      onStateMutated,
     },
     ref
   ) => {
     const shellRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
+    const initialDraftRef = useRef<RestorableStageState | null>(initialDraft);
+    initialDraftRef.current = initialDraft;
     const [loadingPortrait, setLoadingPortrait] = useState(true);
     const [portraitError, setPortraitError] = useState<string | null>(null);
     const [retryTick, setRetryTick] = useState(0);
@@ -168,6 +236,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       onMakeupAction,
       onSpinUsed,
       onConsumeActiveSupply,
+      onStateMutated,
     });
     useEffect(() => {
       propsRef.current = {
@@ -198,6 +267,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         onMakeupAction,
         onSpinUsed,
         onConsumeActiveSupply,
+        onStateMutated,
       };
     });
 
@@ -1041,6 +1111,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         l.gloss.getContext('2d')!.putImageData(snap.gloss, 0, 0);
         soundEngine.playPop(0.85);
         stateRef.current.dirty = true;
+        propsRef.current.onStateMutated?.();
       },
       clearMakeup: () => {
         const l = layersRef.current;
@@ -1062,12 +1133,14 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         }
         soundEngine.playPop(0.75);
         stateRef.current.dirty = true;
+        propsRef.current.onStateMutated?.();
       },
       triggerMaskRinse: () => {
         stateRef.current.rinseAnimating = true;
         stateRef.current.rinseAlpha = 1;
         stateRef.current.maskGlowBoost = 1;
         soundEngine.playStepFanfare();
+        propsRef.current.onStateMutated?.();
       },
       resetView: () => {
         stateRef.current.targetYaw = 0;
@@ -1076,9 +1149,16 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         stateRef.current.targetPanY = 0;
         stateRef.current.targetZoom = 1.0;
       },
-      captureSnapshot: (maxWidth = 640, quality = 0.85) => {
+      captureSnapshot: (maxWidth = 640, quality = 0.85, forceFullFrame = false) => {
         const refs = sceneRefs.current;
         if (!refs) return '';
+        const prevPos = refs.camera.position.clone();
+        const prevQuat = refs.camera.quaternion.clone();
+        if (forceFullFrame) {
+          refs.camera.position.set(0, 0, stateRef.current.baseZ);
+          refs.camera.lookAt(0, 0, 0);
+          refs.camera.updateMatrixWorld();
+        }
         stateRef.current.suppressGuide = true;
         recompose();
         refs.renderer.render(refs.scene, refs.camera);
@@ -1097,9 +1177,39 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
           ctx.fillRect(0, 0, out.width, out.height);
           ctx.drawImage(src, 0, 0, out.width, out.height);
         }
+        if (forceFullFrame) {
+          refs.camera.position.copy(prevPos);
+          refs.camera.quaternion.copy(prevQuat);
+          refs.camera.updateMatrixWorld();
+        }
         stateRef.current.suppressGuide = false;
         recompose();
         return ctx ? out.toDataURL('image/jpeg', quality) : '';
+      },
+      exportStageState: async (): Promise<RestorableStageState> => {
+        const l = layersRef.current;
+        const st = stateRef.current;
+        const layers: SerializedFaceLayers = {};
+        if (l) {
+          const hasLipsOrArt = canvasHasAlpha(l.lipsPaint) || canvasHasAlpha(l.artOverlay);
+          for (const key of PERSIST_LAYER_KEYS) {
+            if (key === 'gloss') {
+              layers[key] = hasLipsOrArt ? await encodeCanvasPng(l.gloss) : null;
+            } else {
+              layers[key] = canvasHasAlpha(l[key]) ? await encodeCanvasPng(l[key]) : null;
+            }
+          }
+        }
+        return {
+          layers,
+          cleanPct: st.cleanPct,
+          maskPct: st.maskPct,
+          maskGlowBoost: st.maskGlowBoost,
+          rinseAlpha: st.rinseAlpha,
+          zits: st.zits.map((z) => ({ ...z })),
+          makeupStrokes: st.makeupStrokes,
+          consumedSupplyForStep: { ...st.consumedSupplyForStep },
+        };
       },
       getMetrics: () => ({
         cleanPct: stateRef.current.cleanPct,
@@ -1301,7 +1411,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       if (character.portraitUrl.startsWith('http')) {
         img.crossOrigin = 'anonymous';
       }
-      img.onload = () => {
+      img.onload = async () => {
         if (cancelled) return;
         const bCtx = base.getContext('2d');
         if (bCtx) {
@@ -1309,14 +1419,65 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
           bCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
           bCtx.drawImage(img, 0, 0, TEX_SIZE, TEX_SIZE);
         }
-        const dCtx = dirt.getContext('2d');
-        if (dCtx) {
-          paintDirtLayer(dCtx, character);
-          stateRef.current.totalInitialDirt = measureAlphaSum(dirt, sample);
+
+        const draft = initialDraftRef.current;
+        if (draft) {
+          const canvasMap: Record<FaceLayerKey, HTMLCanvasElement> = {
+            dirt,
+            maskPaint,
+            shadowPaint,
+            linerPaint,
+            blushPaint,
+            highlightPaint,
+            lipsPaint,
+            artOverlay,
+            sparkle,
+            gloss,
+          };
+          const decodeJobs: Promise<void>[] = [];
+          for (const key of PERSIST_LAYER_KEYS) {
+            const blob = draft.layers[key];
+            if (blob) {
+              decodeJobs.push(drawBlobToCanvas(blob, canvasMap[key]));
+            }
+          }
+          await Promise.all(decodeJobs);
+          if (cancelled) return;
+
+          const st = stateRef.current;
+          st.cleanPct = draft.cleanPct;
+          st.maskPct = draft.maskPct;
+          st.maskGlowBoost = draft.maskGlowBoost;
+          st.rinseAlpha = draft.rinseAlpha;
+          st.rinseAnimating = false;
+          st.makeupStrokes = draft.makeupStrokes;
+          st.consumedSupplyForStep = { ...draft.consumedSupplyForStep };
+          const restoredZits = (draft.zits || []).map((z) => ({ ...z }));
+          st.zits = restoredZits;
+
+          if (draft.layers.dirt) {
+            const rem = measureAlphaSum(dirt, sample);
+            const approxRatio = Math.max(0.08, 1 - draft.cleanPct / 118);
+            st.totalInitialDirt = rem > 0 ? Math.max(rem / approxRatio, rem) : 1;
+          } else {
+            st.totalInitialDirt = 1;
+          }
+
+          const cleared = restoredZits.filter((z) => z.cleared).length;
+          propsRef.current.onCleanProgress(draft.cleanPct);
+          propsRef.current.onZitProgress(cleared, restoredZits.length);
+          propsRef.current.onMaskProgress(draft.maskPct);
+        } else {
+          const dCtx = dirt.getContext('2d');
+          if (dCtx) {
+            paintDirtLayer(dCtx, character);
+            stateRef.current.totalInitialDirt = measureAlphaSum(dirt, sample);
+          }
+          const zits = generateZits(character);
+          stateRef.current.zits = zits;
+          propsRef.current.onZitProgress(0, zits.length);
         }
-        const zits = generateZits(character);
-        stateRef.current.zits = zits;
-        propsRef.current.onZitProgress(0, zits.length);
+
         stateRef.current.dirty = true;
         recompose();
         setPortraitError(null);
@@ -1671,12 +1832,14 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       const onTouchEnd = (e: TouchEvent) => {
         const st = stateRef.current;
         st.lastNativeTouchAt = performance.now();
+        const wasPainting = st.isDragging && !st.isSpinDrag;
         if (e.touches.length === 0) {
           st.isDragging = false;
           st.isSpinDrag = false;
           st.lastUV = null;
           st.pinchLastMid = null;
           st.activePointers.clear();
+          if (wasPainting) propsRef.current.onStateMutated?.();
         } else if (e.touches.length === 1) {
           st.pinchLastMid = null;
           st.isDragging = false;
@@ -1806,6 +1969,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
 
     const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
       const st = stateRef.current;
+      const wasPainting = st.isDragging && !st.isSpinDrag;
       if (e) st.activePointers.delete(e.pointerId);
       else st.activePointers.clear();
       if (st.activePointers.size < 2) {
@@ -1814,6 +1978,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       st.isDragging = false;
       st.isSpinDrag = false;
       st.lastUV = null;
+      if (wasPainting) propsRef.current.onStateMutated?.();
     };
 
     const cursorEmoji = panMode
