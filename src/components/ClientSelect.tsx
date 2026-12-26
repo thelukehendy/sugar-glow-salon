@@ -19,6 +19,7 @@ export const ClientSelect: React.FC<ClientSelectProps> = ({
       <div className="panel-header">
         <button
           className="candy-btn btn-soft btn-sm"
+          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
           onMouseEnter={() => soundEngine.playHover()}
           onClick={() => {
             soundEngine.playPop(0.9);
@@ -28,7 +29,7 @@ export const ClientSelect: React.FC<ClientSelectProps> = ({
           ← Back
         </button>
         <h2 className="panel-title">Choose Your Client 💕</h2>
-        <div style={{ width: 78 }} />
+        <div className="panel-header-spacer" />
       </div>
 
       <div className="client-grid">

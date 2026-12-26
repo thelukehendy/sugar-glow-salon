@@ -12,7 +12,7 @@ import {
   StampId,
   StepId,
 } from '../types';
-import { FaceStage3D, FaceStage3DHandle } from './FaceStage3D';
+import { FaceStage3D, FaceStage3DHandle, FocusAreaId } from './FaceStage3D';
 import { getItemsByCategory, getShopItem } from '../data/shopItems';
 import { STAMP_META, STYLE_PROMPTS } from '../data/stylePrompts';
 import { soundEngine } from '../audio/soundEngine';
@@ -33,11 +33,11 @@ interface SalonWorkspaceProps {
   onBack: () => void;
 }
 
-const STEP_META: Array<{ id: StepId; label: string; icon: string }> = [
-  { id: 'clean', label: '1. Clean', icon: '🫧' },
-  { id: 'zits', label: '2. Clear Zits', icon: '🩹' },
-  { id: 'mask', label: '3. Face Mask', icon: '🍓' },
-  { id: 'makeup', label: '4. Makeup', icon: '💄' },
+const STEP_META: Array<{ id: StepId; label: string; shortLabel: string; icon: string }> = [
+  { id: 'clean', label: '1. Clean', shortLabel: 'Clean', icon: '🫧' },
+  { id: 'zits', label: '2. Clear Zits', shortLabel: 'Zits', icon: '🩹' },
+  { id: 'mask', label: '3. Face Mask', shortLabel: 'Mask', icon: '🍓' },
+  { id: 'makeup', label: '4. Makeup', shortLabel: 'Glam', icon: '💄' },
 ];
 
 const MAKEUP_TOOLS: Array<{ id: MakeupToolId; label: string; icon: string }> = [
@@ -71,6 +71,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   const [step, setStep] = useState<StepId>('clean');
   const [spinMode, setSpinMode] = useState(false);
   const [zoom, setZoom] = useState(1.0);
+  const [focusArea, setFocusArea] = useState<FocusAreaId>('full');
+  const [panMode, setPanMode] = useState(false);
   const [brushSize, setBrushSize] = useState(38);
 
   // Step progress state
@@ -360,7 +362,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
               }}
             >
               <span>{isDone ? '✅' : s.icon}</span>
-              <span>{s.label}</span>
+              <span className="step-label-full">{s.label}</span>
+              <span className="step-label-short">{s.shortLabel}</span>
             </button>
           );
         })}
@@ -382,6 +385,12 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
             step={step}
             spinMode={spinMode}
             zoom={zoom}
+            focusArea={focusArea}
+            panMode={panMode}
+            onZoomChange={(z) => {
+              setZoom(z);
+              if (z <= 1.05 && panMode) setPanMode(false);
+            }}
             brushSize={brushSize}
             selectedColor={selectedColor}
             activeMakeupTool={makeupTool}
@@ -457,30 +466,56 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
             </div>
           )}
 
-          {/* HD Vanity Mirror Controls Bar */}
+          {/* HD Vanity Mirror Controls Bar: Area Focus Zoom + Move + Undo */}
           <div className="stage-controls">
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {Math.abs(zoom - 1.0) > 0.01 && (
+            <div className="focus-pills">
+              {(
+                [
+                  { id: 'full', label: '😊 Full' },
+                  { id: 'eyes', label: '👁️ Eyes' },
+                  { id: 'cheeks', label: '🌸 Cheeks' },
+                  { id: 'lips', label: '💋 Lips' },
+                ] as Array<{ id: FocusAreaId; label: string }>
+              ).map((fp) => (
                 <button
-                  className="candy-btn btn-soft btn-sm"
+                  key={fp.id}
+                  type="button"
+                  className={`focus-pill ${focusArea === fp.id ? 'active' : ''}`}
                   onMouseEnter={() => soundEngine.playHover()}
                   onClick={() => {
-                    soundEngine.playPop(0.95);
-                    stageRef.current?.resetView();
-                    setZoom(1.0);
+                    soundEngine.playPop(1.08);
+                    setFocusArea(fp.id);
+                    if (fp.id === 'full') setPanMode(false);
                   }}
                 >
-                  🔍 Reset Zoom
+                  {fp.label}
+                </button>
+              ))}
+
+              {zoom > 1.08 && (
+                <button
+                  type="button"
+                  className={`focus-pill ${panMode ? 'active' : ''}`}
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    soundEngine.playPop(1.02);
+                    setPanMode((m) => !m);
+                  }}
+                >
+                  <span className="pill-text-full">✋ {panMode ? 'Paint' : 'Move'}</span>
+                  <span className="pill-text-short">{panMode ? '🖌️' : '✋'}</span>
                 </button>
               )}
 
               {step === 'makeup' && (
                 <button
-                  className="candy-btn btn-soft btn-sm"
+                  type="button"
+                  className="focus-pill"
                   onMouseEnter={() => soundEngine.playHover()}
                   onClick={() => stageRef.current?.undoMakeup()}
                 >
-                  ↩ Undo
+                  <span className="pill-text-full">↩ Undo</span>
+                  <span className="pill-text-short">↩</span>
                 </button>
               )}
             </div>
@@ -489,11 +524,18 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
               <span>🔍</span>
               <input
                 type="range"
-                min={0.85}
-                max={1.4}
+                min={1.0}
+                max={2.6}
                 step={0.05}
                 value={zoom}
-                onChange={(e) => setZoom(parseFloat(e.target.value))}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  setZoom(v);
+                  if (v <= 1.05) {
+                    setFocusArea('full');
+                    setPanMode(false);
+                  }
+                }}
               />
             </label>
           </div>
@@ -1059,8 +1101,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
               </div>
 
               <button
-                className="candy-btn btn-lg"
-                style={{ marginTop: 'auto' }}
+                className="candy-btn btn-lg sticky-finish-btn"
                 onMouseEnter={() => soundEngine.playHover()}
                 onClick={handleFinish}
               >

@@ -41,11 +41,16 @@ export interface FaceStage3DHandle {
   };
 }
 
+export type FocusAreaId = 'full' | 'eyes' | 'cheeks' | 'lips';
+
 interface FaceStage3DProps {
   character: Character;
   step: StepId;
   spinMode: boolean;
   zoom: number;
+  focusArea?: FocusAreaId;
+  panMode?: boolean;
+  onZoomChange?: (zoom: number) => void;
   brushSize: number; // 22..58 canvas px
   selectedColor: string;
   activeMakeupTool: MakeupToolId;
@@ -92,6 +97,9 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       step,
       spinMode,
       zoom,
+      focusArea = 'full',
+      panMode = false,
+      onZoomChange,
       brushSize,
       selectedColor,
       activeMakeupTool,
@@ -135,6 +143,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       step,
       spinMode,
       zoom,
+      panMode,
+      onZoomChange,
       brushSize,
       selectedColor,
       activeMakeupTool,
@@ -163,6 +173,8 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         step,
         spinMode,
         zoom,
+        panMode,
+        onZoomChange,
         brushSize,
         selectedColor,
         activeMakeupTool,
@@ -230,6 +242,17 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       pitch: 0,
       targetYaw: 0,
       targetPitch: 0,
+      panX: 0,
+      panY: 0,
+      targetPanX: 0,
+      targetPanY: 0,
+      targetZoom: 1.0,
+      currentZoom: 1.0,
+      baseZ: 4.4,
+      pinchStartDist: 0,
+      pinchStartZoom: 1,
+      pinchLastMid: null as { x: number; y: number } | null,
+      activePointers: new Map<number, { x: number; y: number }>(),
       dirty: false,
       isDragging: false,
       isSpinDrag: false,
@@ -1008,6 +1031,9 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       resetView: () => {
         stateRef.current.targetYaw = 0;
         stateRef.current.targetPitch = 0;
+        stateRef.current.targetPanX = 0;
+        stateRef.current.targetPanY = 0;
+        stateRef.current.targetZoom = 1.0;
       },
       captureSnapshot: (maxWidth = 640, quality = 0.85) => {
         const refs = sceneRefs.current;
@@ -1151,8 +1177,24 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       container.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
+      const halfTan = Math.tan(THREE.MathUtils.degToRad(34 * 0.5));
+      const computeBaseZ = (w: number, h: number) => {
+        const aspect = w / Math.max(1, h);
+        // Fit the 2.52-wide mirror tightly across both mobile portrait & desktop!
+        const zV = 1.32 / halfTan;
+        const zH = 1.30 / (halfTan * Math.max(0.45, aspect));
+        return Math.max(zV, zH);
+      };
+      stateRef.current.baseZ = computeBaseZ(width, height);
+      stateRef.current.currentZoom = 1.0;
+      stateRef.current.targetZoom = propsRef.current.zoom || 1.0;
+      stateRef.current.panX = 0;
+      stateRef.current.panY = 0;
+      stateRef.current.targetPanX = 0;
+      stateRef.current.targetPanY = 0;
+
       const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 30);
-      camera.position.set(0, 0, 5.2);
+      camera.position.set(0, 0, stateRef.current.baseZ);
 
       scene.add(new THREE.AmbientLight(0xfff5fb, 1.32));
       const keyLight = new THREE.DirectionalLight(0xfff7ee, 1.55);
@@ -1251,6 +1293,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         const h = Math.max(120, container.clientHeight);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
+        stateRef.current.baseZ = computeBaseZ(w, h);
         renderer.setSize(w, h, false);
       });
       ro.observe(container);
@@ -1263,8 +1306,20 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         const t = clock.elapsedTime;
         const nowMs = performance.now();
 
-        const targetZ = 5.2 / Math.max(0.78, Math.min(1.5, propsRef.current.zoom));
-        camera.position.z += (targetZ - camera.position.z) * 0.12;
+        const st = stateRef.current;
+        const desiredZ = Math.max(1.0, Math.min(2.6, propsRef.current.zoom));
+        st.targetZoom = desiredZ;
+        st.currentZoom += (st.targetZoom - st.currentZoom) * 0.18;
+        const maxPan = Math.max(0, 1.15 * (1 - 1 / st.currentZoom));
+        st.targetPanX = Math.max(-maxPan, Math.min(maxPan, st.targetPanX));
+        st.targetPanY = Math.max(-maxPan, Math.min(maxPan, st.targetPanY));
+        st.panX += (st.targetPanX - st.panX) * 0.18;
+        st.panY += (st.targetPanY - st.panY) * 0.18;
+
+        camera.position.x = st.panX;
+        camera.position.y = st.panY;
+        camera.position.z = st.baseZ / st.currentZoom;
+        camera.lookAt(st.panX, st.panY, 0);
 
         // Keep HD Studio Vanity Mirror flat at (0, 0, 0) for zero face distortion;
         // shimmer the key light subtly so glitter, lip gloss & tiara gems twinkle!
@@ -1352,6 +1407,50 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       stateRef.current.dirty = true;
     }, [zoneIntensity]);
 
+    // Apply MediaPipe-targeted camera framing whenever focusArea preset changes
+    useEffect(() => {
+      const anchors = FACE_POLYGONS[character.id]?.anchors;
+      const eyeY = anchors ? anchors.eyeCenterY : character.landmarks.eyesY;
+      const mouthY = anchors ? anchors.mouthCenter[1] : character.landmarks.mouthY;
+      const cheekY = (eyeY + mouthY) * 0.52;
+
+      if (focusArea === 'full') {
+        stateRef.current.targetPanX = 0;
+        stateRef.current.targetPanY = 0;
+        propsRef.current.onZoomChange?.(1.0);
+      } else if (focusArea === 'eyes') {
+        stateRef.current.targetPanX = 0;
+        stateRef.current.targetPanY = (0.5 - eyeY) * 2.4;
+        propsRef.current.onZoomChange?.(2.05);
+      } else if (focusArea === 'cheeks') {
+        stateRef.current.targetPanX = 0;
+        stateRef.current.targetPanY = (0.5 - cheekY) * 2.4;
+        propsRef.current.onZoomChange?.(1.75);
+      } else if (focusArea === 'lips') {
+        stateRef.current.targetPanX = 0;
+        stateRef.current.targetPanY = (0.5 - mouthY) * 2.4;
+        propsRef.current.onZoomChange?.(2.25);
+      }
+    }, [focusArea, character.id]);
+
+    // Desktop trackpad / mouse wheel zoom
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const nextZoom = Math.max(1.0, Math.min(2.6, propsRef.current.zoom * factor));
+        propsRef.current.onZoomChange?.(parseFloat(nextZoom.toFixed(2)));
+        if (nextZoom <= 1.02) {
+          stateRef.current.targetPanX = 0;
+          stateRef.current.targetPanY = 0;
+        }
+      };
+      el.addEventListener('wheel', onWheel, { passive: false });
+      return () => el.removeEventListener('wheel', onWheel);
+    }, []);
+
     const getFaceUV = (clientX: number, clientY: number): { u: number; v: number } | null => {
       const refs = sceneRefs.current;
       const container = containerRef.current;
@@ -1371,21 +1470,44 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       soundEngine.init();
       e.currentTarget.setPointerCapture(e.pointerId);
+      const st = stateRef.current;
+      st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // Two-finger pinch-to-zoom & pan on phones/tablets
+      if (st.activePointers.size >= 2) {
+        const pts = Array.from(st.activePointers.values());
+        st.pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        st.pinchStartZoom = propsRef.current.zoom;
+        st.pinchLastMid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+        st.isDragging = false;
+        st.isSpinDrag = false;
+        st.lastUV = null;
+        return;
+      }
+
       const p = propsRef.current;
       if (p.readOnly) return;
 
-      stateRef.current.isDragging = true;
-      stateRef.current.isSpinDrag = false;
-      stateRef.current.lastPointer = { x: e.clientX, y: e.clientY };
+      const isPanAction = p.panMode || e.button === 1 || e.button === 2;
+      st.isDragging = true;
+      st.isSpinDrag = isPanAction;
+      st.lastPointer = { x: e.clientX, y: e.clientY };
+
+      if (isPanAction) return;
 
       const uv = getFaceUV(e.clientX, e.clientY);
       if (uv) {
-        stateRef.current.lastUV = uv;
+        st.lastUV = uv;
         applyAtUV(uv.u, uv.v, true, e.clientX, e.clientY);
       }
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const st = stateRef.current;
+      if (st.activePointers.has(e.pointerId)) {
+        st.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
       const rect = containerRef.current?.getBoundingClientRect();
       if (rect && e.pointerType === 'mouse') {
         setCursorPos({
@@ -1395,7 +1517,37 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         });
       }
 
-      if (!stateRef.current.isDragging) return;
+      // Two-finger pinch zoom & drag pan
+      if (st.activePointers.size >= 2 && rect) {
+        const pts = Array.from(st.activePointers.values());
+        const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+        const nextZoom = Math.max(
+          1.0,
+          Math.min(2.6, st.pinchStartZoom * (dist / Math.max(10, st.pinchStartDist)))
+        );
+        propsRef.current.onZoomChange?.(parseFloat(nextZoom.toFixed(2)));
+        if (st.pinchLastMid) {
+          const worldPerPx = (2.4 / Math.max(180, Math.min(rect.width, rect.height))) / nextZoom;
+          st.targetPanX -= (mid.x - st.pinchLastMid.x) * worldPerPx;
+          st.targetPanY += (mid.y - st.pinchLastMid.y) * worldPerPx;
+        }
+        st.pinchLastMid = mid;
+        return;
+      }
+
+      if (!st.isDragging) return;
+
+      // Single-finger / mouse pan when Move mode is active
+      if (st.isSpinDrag && rect) {
+        const dx = e.clientX - st.lastPointer.x;
+        const dy = e.clientY - st.lastPointer.y;
+        st.lastPointer = { x: e.clientX, y: e.clientY };
+        const worldPerPx = (2.4 / Math.max(180, Math.min(rect.width, rect.height))) / Math.max(1, propsRef.current.zoom);
+        st.targetPanX -= dx * worldPerPx;
+        st.targetPanY += dy * worldPerPx;
+        return;
+      }
 
       const uv = getFaceUV(e.clientX, e.clientY);
       if (!uv) {
@@ -1423,35 +1575,43 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       stateRef.current.lastUV = uv;
     };
 
-    const handlePointerUp = () => {
-      stateRef.current.isDragging = false;
-      stateRef.current.isSpinDrag = false;
-      stateRef.current.lastUV = null;
+    const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+      const st = stateRef.current;
+      if (e) st.activePointers.delete(e.pointerId);
+      else st.activePointers.clear();
+      if (st.activePointers.size < 2) {
+        st.pinchLastMid = null;
+      }
+      st.isDragging = false;
+      st.isSpinDrag = false;
+      st.lastUV = null;
     };
 
-    const cursorEmoji = readOnly
-      ? '✨'
-      : step === 'clean'
-        ? '🫧'
-        : step === 'zits'
-          ? '🪄'
-          : step === 'mask'
-            ? '🖌️'
-            : activeMakeupTool === 'stamp'
-              ? '💎'
-              : activeMakeupTool === 'eraser'
-                ? '🧼'
-                : '✨';
+    const cursorEmoji = panMode
+      ? '✋'
+      : readOnly
+        ? '✨'
+        : step === 'clean'
+          ? '🫧'
+          : step === 'zits'
+            ? '🪄'
+            : step === 'mask'
+              ? '🖌️'
+              : activeMakeupTool === 'stamp'
+                ? '💎'
+                : activeMakeupTool === 'eraser'
+                  ? '🧼'
+                  : '✨';
 
     return (
       <div
-        className={`face-stage-shell ${readOnly ? 'mode-spin' : 'mode-paint'}`}
+        className={`face-stage-shell ${panMode || readOnly ? 'mode-spin' : 'mode-paint'}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onPointerLeave={() => {
-          handlePointerUp();
+        onPointerLeave={(e) => {
+          handlePointerUp(e);
           setCursorPos((c) => ({ ...c, visible: false }));
         }}
         onContextMenu={(e) => e.preventDefault()}
