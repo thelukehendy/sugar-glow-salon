@@ -58,6 +58,7 @@ export default function App() {
   const [shopCategory, setShopCategory] = useState<ShopCategory>('cleanser');
   const [catchGameOpen, setCatchGameOpen] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [currentTrackTitle, setCurrentTrackTitle] = useState(() => soundEngine.getCurrentTrack().title);
 
   // Multiplayer race state
@@ -526,7 +527,13 @@ export default function App() {
       )}
 
       {showResetConfirm && (
-        <div className="modal-backdrop" onClick={() => setShowResetConfirm(false)}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setConfirmingReset(false);
+            setShowResetConfirm(false);
+          }}
+        >
           <div
             className="modal-card"
             style={{ maxWidth: 380, padding: 20, textAlign: 'center', gap: 12 }}
@@ -554,20 +561,62 @@ export default function App() {
             <div style={{ fontSize: '0.88rem', color: '#7c4d84', fontWeight: 700 }}>
               Makeovers completed: {save.completedCount} • Starting coins: 200
             </div>
-            <button
-              className="candy-btn btn-sm"
-              onClick={() => {
-                const fresh = resetSave();
-                setSave(fresh);
-                setShowResetConfirm(false);
-                soundEngine.playPop(0.9);
-              }}
-            >
-              Reset Coins &amp; Progress
-            </button>
+            {!confirmingReset ? (
+              <button
+                className="candy-btn btn-sm"
+                onClick={() => {
+                  soundEngine.playPop(0.95);
+                  setConfirmingReset(true);
+                }}
+              >
+                Reset Coins &amp; Progress
+              </button>
+            ) : (
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 16,
+                  background: '#fff0f6',
+                  border: '2px solid #ff9ad5',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#9d174d' }}>
+                  Reset all coins, stars &amp; shop items?
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                  <button
+                    className="candy-btn btn-sm"
+                    onClick={() => {
+                      const fresh = resetSave();
+                      setSave(fresh);
+                      setConfirmingReset(false);
+                      setShowResetConfirm(false);
+                      soundEngine.playPop(0.9);
+                    }}
+                  >
+                    Yes, Reset
+                  </button>
+                  <button
+                    className="candy-btn btn-soft btn-sm"
+                    onClick={() => {
+                      soundEngine.playPop(1.0);
+                      setConfirmingReset(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             <button
               className="candy-btn btn-soft btn-sm"
-              onClick={() => setShowResetConfirm(false)}
+              onClick={() => {
+                setConfirmingReset(false);
+                setShowResetConfirm(false);
+              }}
             >
               Close
             </button>

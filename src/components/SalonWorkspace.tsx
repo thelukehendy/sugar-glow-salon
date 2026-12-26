@@ -40,6 +40,14 @@ const STEP_META: Array<{ id: StepId; label: string; shortLabel: string; icon: st
   { id: 'makeup', label: '4. Makeup', shortLabel: 'Glam', icon: '💄' },
 ];
 
+const ACCESSORY_SHORT_LABELS: Record<AccessoryId, string> = {
+  bow: 'Pink Bow',
+  glasses: 'Glasses',
+  earrings: 'Earrings',
+  tiara: 'Gold Tiara',
+  flowerCrown: 'Flower Crown',
+};
+
 const MAKEUP_TOOLS: Array<{ id: MakeupToolId; label: string; icon: string }> = [
   { id: 'eyeshadow', label: 'Shadow', icon: '👁️' },
   { id: 'eyeliner', label: 'Liner', icon: '✒️' },
@@ -191,28 +199,28 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     }
   }, [save.inventory, cleansers, zitTools, masks, selectedCleanserId, selectedZitToolId, selectedMaskId]);
 
-  // Auto-select swatches when switching Step 4 makeup tool
+  // Auto-select swatches when switching Step 4 makeup tool (deduplicated so zero double selection rings!)
   const availableSwatches = useMemo(() => {
+    let list: string[];
     if (makeupTool === 'lips') {
-      return lipItems.flatMap((i) =>
+      list = lipItems.flatMap((i) =>
         (save.inventory[i.id] ?? 0) > 0 || i.id === 'berry_gloss' ? i.swatches || [] : []
       );
-    }
-    if (makeupTool === 'blush' || makeupTool === 'highlighter') {
-      return blushes.flatMap((i) =>
+    } else if (makeupTool === 'blush' || makeupTool === 'highlighter') {
+      list = blushes.flatMap((i) =>
         (save.inventory[i.id] ?? 0) > 0 || i.id === 'peachy_blush' ? i.swatches || [] : []
       );
+    } else if (makeupTool === 'eyeliner') {
+      list = ['#3b0764', '#1e293b', '#be185d', '#0284c7', '#059669', '#a855f7'];
+    } else if (makeupTool === 'glitter') {
+      list = ['#ffffff', '#ffe066', '#ff8cd9', '#9be7ff', '#c9a7ff', '#86efac'];
+    } else {
+      // eyeshadow
+      list = palettes.flatMap((i) =>
+        (save.inventory[i.id] ?? 0) > 0 || i.id === 'pastel_palette' ? i.swatches || [] : []
+      );
     }
-    if (makeupTool === 'eyeliner') {
-      return ['#3b0764', '#1e293b', '#be185d', '#0284c7', '#059669', '#a855f7'];
-    }
-    if (makeupTool === 'glitter') {
-      return ['#ffffff', '#ffe066', '#ff8cd9', '#9be7ff', '#c9a7ff', '#86efac'];
-    }
-    // eyeshadow
-    return palettes.flatMap((i) =>
-      (save.inventory[i.id] ?? 0) > 0 || i.id === 'pastel_palette' ? i.swatches || [] : []
-    );
+    return Array.from(new Set(list.map((h) => h.toLowerCase())));
   }, [makeupTool, lipItems, blushes, palettes, save.inventory]);
 
   // Auto-select a valid swatch when switching Step 4 makeup tool (prevents e.g. black eyeliner bleeding into blush!)
@@ -315,7 +323,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
       {raceRoom && (
         <div className="race-hud">
           <span className="race-timer">
-            🏁 {raceRoom.code} • ⏱️ {Math.floor(elapsedSec / 60)}:
+            ⏱️ {Math.floor(elapsedSec / 60)}:
             {String(elapsedSec % 60).padStart(2, '0')}
           </span>
           {racePlayers.map((rp) => (
@@ -1041,8 +1049,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                   </span>
                   <input
                     type="range"
-                    min={0.2}
-                    max={1.6}
+                    min={0.25}
+                    max={2.0}
                     step={0.05}
                     value={zoneIntensity[makeupTool]}
                     style={{ flex: 1, accentColor: '#ff4fa3' }}
@@ -1083,7 +1091,11 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                           setActiveAccessories((prev) => {
                             const next = { ...prev, [aid]: !prev[aid] };
                             if (next[aid]) {
-                              voiceEngine.react(character, 'tiara', 2500);
+                              voiceEngine.react(
+                                character,
+                                aid === 'tiara' || aid === 'flowerCrown' ? 'tiara' : 'gem',
+                                2500
+                              );
                               setUsedSupplyIds((ids) =>
                                 ids.includes(acc.id) ? ids : [...ids, acc.id]
                               );
@@ -1092,7 +1104,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
                           });
                         }}
                       >
-                        {owned ? acc.icon : '🔒'} {acc.name.split(' ')[0]}{' '}
+                        {owned ? acc.icon : '🔒'} {ACCESSORY_SHORT_LABELS[aid]}{' '}
                         {!owned ? `(${acc.cost})` : ''}
                       </button>
                     );

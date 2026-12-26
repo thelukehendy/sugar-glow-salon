@@ -140,7 +140,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   sCtx.fill();
   traceSmoothClosedPoly(sCtx, fp.rightLid, size);
   sCtx.fill();
-  const eyeshadow = blurCopy(shadowRaw, size, 16 * scale);
+  const eyeshadow = blurCopy(shadowRaw, size, 8 * scale);
   // Clip strictly above the lower-mid eye line so blur never wraps underneath the eyes!
   const eyeBottomCutoff = Math.max(
     fp.anchors.eyeCenterY + 0.004,
@@ -158,14 +158,14 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   const linerRaw = makeMaskCanvas(size);
   const lCtx = linerRaw.getContext('2d')!;
   lCtx.strokeStyle = '#fff';
-  lCtx.lineWidth = Math.max(4, 6.5 * scale);
+  lCtx.lineWidth = Math.max(5, 7.5 * scale);
   lCtx.lineCap = 'round';
   lCtx.lineJoin = 'round';
   traceSmoothOpenLine(lCtx, fp.leftLiner, size);
   lCtx.stroke();
   traceSmoothOpenLine(lCtx, fp.rightLiner, size);
   lCtx.stroke();
-  const eyeliner = blurCopy(linerRaw, size, 1.6 * scale);
+  const eyeliner = blurCopy(linerRaw, size, 1.2 * scale);
   punchPolys(eyeliner, [fp.leftEye, fp.rightEye], size, 1.5 * scale);
 
   // 4. LIPS (exact Cupid's bow + outer corners + curved lower lip)
@@ -174,7 +174,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   lpCtx.fillStyle = '#fff';
   traceSmoothClosedPoly(lpCtx, fp.outerLips, size);
   lpCtx.fill();
-  const lips = blurCopy(lipsRaw, size, 2.4 * scale);
+  const lips = blurCopy(lipsRaw, size, 2.0 * scale);
 
   // 5. BLUSH (airbrushed rosy ovals on apples of cheeks, clipped inside faceSkin!)
   const blushRaw = makeMaskCanvas(size);
@@ -184,7 +184,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
   bCtx.fill();
   traceSmoothClosedPoly(bCtx, fp.rightCheek, size);
   bCtx.fill();
-  const blush = blurCopy(blushRaw, size, 38 * scale);
+  const blush = blurCopy(blushRaw, size, 24 * scale);
   clipByMask(blush, faceSkin);
 
   // 6. HIGHLIGHTER (delicate cheekbone gleam + slim nose bridge/tip, zero brow blobs!)
@@ -200,7 +200,7 @@ export function buildMakeupZoneMasks(characterId: string, size = 1024): MakeupZo
     traceSmoothClosedPoly(hCtx, poly, size);
     hCtx.fill();
   }
-  const highlighter = blurCopy(hlRaw, size, 20 * scale);
+  const highlighter = blurCopy(hlRaw, size, 12 * scale);
   clipByMask(highlighter, faceSkin);
 
   return { faceSkin, eyeshadow, eyeliner, lips, blush, highlighter };

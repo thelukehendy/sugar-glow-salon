@@ -52,12 +52,23 @@ export const RacePodium: React.FC<RacePodiumProps> = ({
                 {p.avatar} {p.name} {p.id === myPlayerId ? '(You!)' : ''}
               </div>
               {p.snapshot ? (
-                <img
-                  src={p.snapshot}
-                  alt={`${p.name}'s makeover`}
-                  className="podium-snap"
-                  style={{ borderRadius: 20, border: 'none', background: 'transparent' }}
-                />
+                <div
+                  style={{
+                    width: 136,
+                    height: 136,
+                    borderRadius: 20,
+                    overflow: 'hidden',
+                    border: '3px solid #fff',
+                    boxShadow: '0 6px 14px rgba(173,55,132,0.16)',
+                    background: '#fff0f8',
+                  }}
+                >
+                  <img
+                    src={p.snapshot}
+                    alt={`${p.name}'s makeover`}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                  />
+                </div>
               ) : (
                 <div
                   style={{

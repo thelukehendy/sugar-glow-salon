@@ -303,6 +303,27 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       return c;
     };
 
+    const hexToRgba = (color: string, alpha: number): string => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const trimmed = color.trim();
+      const rgbMatch = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${a})`;
+      }
+      let hex = trimmed.replace('#', '');
+      if (hex.length === 3) {
+        hex = hex
+          .split('')
+          .map((ch) => ch + ch)
+          .join('');
+      }
+      if (hex.length !== 6) return `rgba(255, 130, 190, ${a})`;
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${a})`;
+    };
+
     const paintDirtLayer = (ctx: CanvasRenderingContext2D, char: Character) => {
       ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
       const fp = FACE_POLYGONS[char.id];
@@ -339,7 +360,16 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         const dist = 0.15 + Math.random() * 0.68;
         const u = (cx + Math.cos(ang) * rx * dist) / TEX_SIZE;
         const v = (cy + Math.sin(ang) * ry * dist) / TEX_SIZE;
-        if (isPointInsideEye(u, v, char.id)) continue;
+        // Keep crumbs safely clear of both eye interiors AND upper/lower lash rims!
+        if (
+          isPointInsideEye(u, v, char.id) ||
+          isPointInsideEye(u, v - 0.018, char.id) ||
+          isPointInsideEye(u, v + 0.016, char.id) ||
+          isPointInsideEye(u - 0.012, v, char.id) ||
+          isPointInsideEye(u + 0.012, v, char.id)
+        ) {
+          continue;
+        }
         if (!isPointInsideFace(u, v, char.id)) continue;
         ctx.fillStyle = i % 4 === 0 ? 'rgba(235, 120, 175, 0.7)' : 'rgba(145, 96, 68, 0.65)';
         ctx.beginPath();
@@ -537,7 +567,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.shadowPaint,
         shadowZone,
         'multiply',
-        Math.min(1, 0.68 * zInt.eyeshadow)
+        Math.min(1, 0.78 * zInt.eyeshadow)
       );
       compositeMaskedLayer(
         ctx,
@@ -545,7 +575,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.shadowPaint,
         shadowZone,
         'source-over',
-        Math.min(1, 0.34 * zInt.eyeshadow)
+        Math.min(1, 0.62 * zInt.eyeshadow)
       );
 
       // Eyeliner: crisp upper lash line + delicate subtle wing
@@ -555,7 +585,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.linerPaint,
         linerZone,
         'source-over',
-        Math.min(1, 0.92 * zInt.eyeliner)
+        Math.min(1, 0.98 * zInt.eyeliner)
       );
 
       // Blush: rich soft rosy feathered apples of cheeks
@@ -565,7 +595,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.blushPaint,
         blushZone,
         'multiply',
-        Math.min(1, 0.54 * zInt.blush)
+        Math.min(1, 0.68 * zInt.blush)
       );
       compositeMaskedLayer(
         ctx,
@@ -573,7 +603,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.blushPaint,
         blushZone,
         'source-over',
-        Math.min(1, 0.22 * zInt.blush)
+        Math.min(1, 0.44 * zInt.blush)
       );
 
       // Highlighter: luminous dewy gleam clearly visible without opaque patches!
@@ -583,7 +613,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.highlightPaint,
         hlZone,
         'screen',
-        Math.min(1, 0.58 * zInt.highlighter)
+        Math.min(1, 0.82 * zInt.highlighter)
       );
       compositeMaskedLayer(
         ctx,
@@ -591,17 +621,17 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.highlightPaint,
         hlZone,
         'source-over',
-        Math.min(1, 0.14 * zInt.highlighter)
+        Math.min(1, 0.34 * zInt.highlighter)
       );
 
-      // Lips: natural vivid glossy tint keeping lip creases & smile lines
+      // Lips: vivid glossy tint keeping lip creases & smile lines
       compositeMaskedLayer(
         ctx,
         layers.layerScratch,
         layers.lipsPaint,
         lipsZone,
         'multiply',
-        Math.min(1, 0.68 * zInt.lips)
+        Math.min(1, 0.76 * zInt.lips)
       );
       compositeMaskedLayer(
         ctx,
@@ -609,7 +639,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         layers.lipsPaint,
         lipsZone,
         'source-over',
-        Math.min(1, 0.32 * zInt.lips)
+        Math.min(1, 0.56 * zInt.lips)
       );
 
       // Glitter & Stamps: crisp overlay clipped strictly inside faceSkin
@@ -756,9 +786,9 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         ctx.save();
         ctx.globalAlpha = 1.0;
         const g = ctx.createRadialGradient(x, y, r * 0.72, x, y, r);
-        g.addColorStop(0, solidColor);
-        g.addColorStop(0.84, solidColor);
-        g.addColorStop(1, 'rgba(255,255,255,0)');
+        g.addColorStop(0, hexToRgba(solidColor, 1));
+        g.addColorStop(0.84, hexToRgba(solidColor, 1));
+        g.addColorStop(1, hexToRgba(solidColor, 0));
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -888,10 +918,13 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
           const c = canvas.getContext('2d')!;
           c.save();
           c.globalAlpha = alpha;
-          const g = c.createRadialGradient(x, y, radius * 0.12, x, y, radius);
-          g.addColorStop(0, p.selectedColor);
-          g.addColorStop(0.65, p.selectedColor);
-          g.addColorStop(1, 'rgba(255,255,255,0)');
+          // Use SAME RGB with zero alpha at the outer stop so overlapping strokes
+          // NEVER create pale/white halo rings or crease lines!
+          const g = c.createRadialGradient(x, y, 0, x, y, radius);
+          g.addColorStop(0, hexToRgba(p.selectedColor, 1));
+          g.addColorStop(0.42, hexToRgba(p.selectedColor, 0.78));
+          g.addColorStop(0.76, hexToRgba(p.selectedColor, 0.24));
+          g.addColorStop(1, hexToRgba(p.selectedColor, 0));
           c.fillStyle = g;
           c.beginPath();
           c.arc(x, y, radius, 0, Math.PI * 2);
@@ -900,30 +933,31 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
         };
 
         if (tool === 'eyeshadow') {
-          paintSoftDab(layers.shadowPaint, p.brushSize * 1.2, Math.min(0.9, 0.58 * p.zoneIntensity.eyeshadow));
+          paintSoftDab(layers.shadowPaint, p.brushSize * 1.35, Math.min(0.95, 0.82 * p.zoneIntensity.eyeshadow));
           soundEngine.playBrush();
         } else if (tool === 'eyeliner') {
           const c = layers.linerPaint.getContext('2d')!;
           c.save();
-          c.globalAlpha = Math.min(1, 0.9 * p.zoneIntensity.eyeliner);
+          c.globalAlpha = Math.min(1, 0.96 * p.zoneIntensity.eyeliner);
           c.fillStyle = p.selectedColor;
           c.beginPath();
-          c.arc(x, y, Math.max(8, p.brushSize * 0.44), 0, Math.PI * 2);
+          c.arc(x, y, Math.max(9, p.brushSize * 0.48), 0, Math.PI * 2);
           c.fill();
           c.restore();
           soundEngine.playBrush();
         } else if (tool === 'blush') {
-          paintSoftDab(layers.blushPaint, p.brushSize * 1.85, Math.min(0.85, 0.52 * p.zoneIntensity.blush));
+          paintSoftDab(layers.blushPaint, p.brushSize * 1.9, Math.min(0.92, 0.76 * p.zoneIntensity.blush));
           soundEngine.playBrush();
         } else if (tool === 'highlighter') {
           const c = layers.highlightPaint.getContext('2d')!;
-          const r = p.brushSize * 1.45;
+          const r = p.brushSize * 1.5;
           c.save();
-          c.globalAlpha = Math.min(0.92, 0.58 * p.zoneIntensity.highlighter);
-          const g = c.createRadialGradient(x, y, 2, x, y, r);
-          g.addColorStop(0, '#fffaf0');
-          g.addColorStop(0.55, p.selectedColor);
-          g.addColorStop(1, 'rgba(255,255,255,0)');
+          c.globalAlpha = Math.min(0.95, 0.84 * p.zoneIntensity.highlighter);
+          const g = c.createRadialGradient(x, y, 0, x, y, r);
+          g.addColorStop(0, 'rgba(255, 250, 240, 0.95)');
+          g.addColorStop(0.45, hexToRgba(p.selectedColor, 0.72));
+          g.addColorStop(0.78, hexToRgba(p.selectedColor, 0.22));
+          g.addColorStop(1, hexToRgba(p.selectedColor, 0));
           c.fillStyle = g;
           c.beginPath();
           c.arc(x, y, r, 0, Math.PI * 2);
@@ -931,7 +965,7 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
           c.restore();
           soundEngine.playBrush();
         } else if (tool === 'lips') {
-          paintSoftDab(layers.lipsPaint, p.brushSize * 0.95, 0.68);
+          paintSoftDab(layers.lipsPaint, p.brushSize * 1.05, Math.min(0.95, 0.86 * p.zoneIntensity.lips));
           // Glossy wet shine clipped to lips zone!
           const lZone = zones[getZoneForTool('lips', p.stayInLines)];
           const sc = layers.layerScratch.getContext('2d')!;
@@ -1383,6 +1417,25 @@ export const FaceStage3D = React.forwardRef<FaceStage3DHandle, FaceStage3DProps>
       (Object.keys(refs.accessories) as AccessoryId[]).forEach((accId) => {
         refs.accessories[accId].visible = Boolean(activeAccessories[accId]);
       });
+      // Tuck plump Pink Bow cleanly on upper-right side hair when worn with the Golden Tiara
+      // so there is zero overlap with the tiara's rightmost pearl spike!
+      const bow = refs.accessories.bow;
+      if (bow.userData.baseX === undefined) {
+        bow.userData.baseX = bow.position.x;
+        bow.userData.baseY = bow.position.y;
+        bow.userData.baseRotZ = bow.rotation.z;
+      }
+      if (activeAccessories.tiara && activeAccessories.bow) {
+        bow.position.x = (bow.userData.baseX as number) + 0.17;
+        bow.position.y = (bow.userData.baseY as number) - 0.11;
+        bow.rotation.z = -0.62;
+        bow.scale.setScalar(0.84);
+      } else {
+        bow.position.x = bow.userData.baseX as number;
+        bow.position.y = bow.userData.baseY as number;
+        bow.rotation.z = bow.userData.baseRotZ as number;
+        bow.scale.setScalar(1.0);
+      }
     }, [activeAccessories]);
 
     useEffect(() => {
