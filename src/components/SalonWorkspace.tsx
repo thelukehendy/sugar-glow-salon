@@ -42,6 +42,8 @@ interface SalonWorkspaceProps {
     restorableState: RestorableSalonState
   ) => void;
   onBack: () => void;
+  onGoLookbook: () => void;
+  onGoMenu: () => void;
 }
 
 const STEP_META: Array<{ id: StepId; label: string; shortLabel: string; icon: string }> = [
@@ -85,6 +87,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   onOpenShop,
   onFinishMakeover,
   onBack,
+  onGoLookbook,
+  onGoMenu,
 }) => {
   const stageRef = useRef<FaceStage3DHandle>(null);
   const soakIntervalRef = useRef<number | null>(null);
@@ -94,6 +98,7 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
   const noZitAnnouncedRef = useRef(Boolean(initialDraft && (initialDraft.zits?.length ?? 0) === 0));
 
   const [step, setStep] = useState<StepId>(initialDraft?.step ?? 'clean');
+  const [showBackMenu, setShowBackMenu] = useState(false);
   const [spinMode, setSpinMode] = useState(false);
   const [zoom, setZoom] = useState(1.0);
   const [focusArea, setFocusArea] = useState<FocusAreaId>('full');
@@ -439,14 +444,28 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     }, 1000);
   };
 
-  const handleBack = async () => {
-    soundEngine.playPop(0.85);
+  useEffect(() => {
+    if (!showBackMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowBackMenu(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showBackMenu]);
+
+  const handleLeaveSalon = async (dest: 'clients' | 'lookbook' | 'menu') => {
+    soundEngine.playPop(0.88);
+    setShowBackMenu(false);
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    await persistCurrentDraft();
-    onBack();
+    if (!raceRoom) {
+      await persistCurrentDraft();
+    }
+    if (dest === 'menu') onGoMenu();
+    else if (dest === 'lookbook') onGoLookbook();
+    else onBack();
   };
 
   const handleFinish = async () => {
@@ -517,6 +536,9 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
     makeup: makeupStrokes >= 4,
   };
 
+  const currentStepIndex = STEP_META.findIndex((s) => s.id === step);
+  const prevStepMeta = currentStepIndex > 0 ? STEP_META[currentStepIndex - 1] : null;
+
   return (
     <div className="salon-layout">
       {/* Live Multiplayer Race Bar */}
@@ -547,7 +569,8 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
           className="candy-btn btn-soft btn-sm"
           onMouseEnter={() => soundEngine.playHover()}
           onClick={() => {
-            void handleBack();
+            soundEngine.playPop(0.95);
+            setShowBackMenu(true);
           }}
         >
           ← Back
@@ -1337,6 +1360,116 @@ export const SalonWorkspace: React.FC<SalonWorkspaceProps> = ({
           )}
         </aside>
       </div>
+
+      {/* Kid-friendly "Where to Go?" Back Option Menu */}
+      {showBackMenu && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            soundEngine.playPop(0.9);
+            setShowBackMenu(false);
+          }}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 360, padding: 20, textAlign: 'center', gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.45rem' }}>
+              ⬅️ Where to Go?
+            </h3>
+
+            {prevStepMeta && (
+              <button
+                type="button"
+                className="candy-btn"
+                onMouseEnter={() => soundEngine.playHover()}
+                onClick={() => {
+                  soundEngine.playPop(1.05);
+                  setStep(prevStepMeta.id);
+                  setSpinMode(false);
+                  setShowBackMenu(false);
+                }}
+              >
+                ⬅️ Previous Step: {prevStepMeta.label}
+              </button>
+            )}
+
+            {!raceRoom ? (
+              <>
+                <div style={{ fontSize: '0.82rem', color: '#7c4d84', fontWeight: 700 }}>
+                  💾 Your makeover saves automatically!
+                </div>
+                <button
+                  type="button"
+                  className="candy-btn btn-mint btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    void handleLeaveSalon('clients');
+                  }}
+                >
+                  👧 Choose Another Client
+                </button>
+                <button
+                  type="button"
+                  className="candy-btn btn-lavender btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    void handleLeaveSalon('lookbook');
+                  }}
+                >
+                  🖼️ My Lookbook
+                </button>
+                <button
+                  type="button"
+                  className="candy-btn btn-gold btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    void handleLeaveSalon('menu');
+                  }}
+                >
+                  🏠 Main Menu
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="candy-btn btn-lavender btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    void handleLeaveSalon('clients');
+                  }}
+                >
+                  🏁 Leave Race to Lobby
+                </button>
+                <button
+                  type="button"
+                  className="candy-btn btn-gold btn-sm"
+                  onMouseEnter={() => soundEngine.playHover()}
+                  onClick={() => {
+                    void handleLeaveSalon('menu');
+                  }}
+                >
+                  🏠 Main Menu
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="candy-btn btn-soft btn-sm"
+              onMouseEnter={() => soundEngine.playHover()}
+              onClick={() => {
+                soundEngine.playPop(1.0);
+                setShowBackMenu(false);
+              }}
+            >
+              ✨ Keep Playing
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

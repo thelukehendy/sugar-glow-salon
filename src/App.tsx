@@ -592,6 +592,14 @@ export default function App() {
               setScreen('clients');
             }
           }}
+          onGoLookbook={() => {
+            leaveRace();
+            setScreen('lookbook');
+          }}
+          onGoMenu={() => {
+            leaveRace();
+            setScreen('menu');
+          }}
         />
       )}
 
